@@ -38,16 +38,16 @@ Acesso remoto depende de um proxy reverso HTTPS configurado deliberadamente. Sob
 | Criar/listar/resumir transações | Negado | Próprio escopo | Próprio escopo |
 | Excluir transação por UUID | Negado | Somente própria | Somente própria |
 | Assistente texto/voz e ferramentas | Negado | Próprio escopo | Próprio escopo |
-| Listar auditorias da IA | Negado | Somente próprias | Somente próprias |
+| Listar auditorias do assistente | Negado | Somente próprias | Somente próprias |
 | Listar/criar principais | Negado | Negado | Permitido |
 | Rotacionar/revogar credencial | Negado | Negado | Permitido, com proteção administrativa |
 | Ler registros legados sem proprietário | Negado | Negado | Negado |
 
-O papel de administrador controla identidades e credenciais. Ele não confere acesso geral aos dados financeiros. Cada operação usa a identidade autenticada, inclusive nas ferramentas da IA. A revogação bloqueia novas requisições sem excluir os dados da conta. A própria conta e o último administrador ativo não podem ser revogados.
+O papel de administrador controla identidades e credenciais. Ele não confere acesso geral aos dados financeiros. Cada operação usa a identidade autenticada, inclusive nas consultas do assistente. A revogação bloqueia novas requisições sem excluir os dados da conta. A própria conta e o último administrador ativo não podem ser revogados.
 
 Clientes devem enviar somente os campos previstos em cada corpo JSON. Propriedades extras, incluindo `ownerId` e `owner_id`, resultam em HTTP 400 antes de gravar a transação ou processar a mensagem do assistente. Na atualização de clientes antigos, remova campos adicionais e continue enviando a credencial no cabeçalho `Authorization`.
 
-A console H2 fica desabilitada. Caminhos fora de `/api/**` e dos endpoints Actuator permitidos são negados. A mesma política se aplica aos modos local e OpenAI; não há configuração para liberar a API sem autenticação.
+A console H2 fica desabilitada. Caminhos fora de `/api/**` e dos endpoints Actuator permitidos são negados. A mesma política se aplica a todos os perfis. A API sempre exige autenticação.
 
 ## Migração sem atribuir titular por inferência
 
@@ -91,7 +91,7 @@ try {
 
 ### Legado em quarentena
 
-`owner_id = NULL` não significa dado público, conta padrão ou propriedade do administrador. A aplicação não infere titular de e-mails, nomes, descrições financeiras, textos de IA ou CPF, nem fornece endpoint para atribuir o legado. A vinculação exige evidência externa verificada e uma futura operação controlada e revisada. Não libere registros sem titular autenticado para contornar a quarentena.
+`owner_id = NULL` não significa dado público, conta padrão ou propriedade do administrador. A aplicação não infere titular de e-mails, nomes, descrições financeiras, mensagens do assistente ou CPF, nem fornece endpoint para atribuir o legado. A vinculação exige evidência externa verificada e uma futura operação controlada e revisada. Não libere registros sem titular autenticado para contornar a quarentena.
 
 ### Retorno e recuperação
 
@@ -100,7 +100,7 @@ A versão anterior não aplica isolamento de proprietários; não a recoloque em
 ## Verificação de aceitação
 
 - Sem token, tokens inválidos e tokens revogados não acessam `/api/**`, independentemente do perfil ativo.
-- Dois principais ativos não conseguem listar, resumir, excluir ou consultar por IA os dados um do outro.
+- Dois principais ativos não conseguem listar, resumir, excluir ou consultar pelo assistente os dados um do outro.
 - O administrador gerencia credenciais, mas não consegue ler dados financeiros de outros principais.
 - Dados novos recebem proprietário a partir da autenticação; o modelo não decide quem é o proprietário.
 - Linhas legadas sem proprietário continuam existentes no banco e não aparecem na API.
@@ -110,4 +110,4 @@ A versão anterior não aplica isolamento de proprietários; não a recoloque em
 
 ## Pendências fora desta etapa
 
-Continuam sem implementação nesta etapa: tela administrativa, finalidade e ciência versionada, canal/política de privacidade, exportação por titular, exclusão/anonimização integral, retenção legal, minimização de logs e conteúdo de auditoria. A integração OpenAI e o conteúdo enviado ao provedor permanecem no escopo da auditoria anterior. Revogar credencial não é atender a um pedido de eliminação.
+Continuam sem implementação nesta etapa: tela administrativa, finalidade e ciência versionada, canal/política de privacidade, exportação por titular, exclusão/anonimização integral, retenção legal, minimização de logs e conteúdo de auditoria. A integração com o provedor externo e o conteúdo enviado a ele permanecem no escopo da auditoria anterior. Revogar credencial não é atender a um pedido de eliminação.
