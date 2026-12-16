@@ -95,6 +95,12 @@ class PostgresMigrationTest {
         reviewedMigration.migrate();
         reviewedMigration.validate();
 
+        // A normal restart after the explicit baseline must leave the original rows untouched.
+        Flyway restart = configuration().load();
+        assertThat(restart.migrate().migrationsExecuted).isZero();
+        restart.validate();
+        assertThat(count("SELECT COUNT(*) FROM financial_transactions")).isOne();
+        assertThat(count("SELECT COUNT(*) FROM ai_interactions")).isOne();
         assertThat(count("SELECT COUNT(*) FROM financial_transactions WHERE owner_id IS NULL "
                 + "AND description = 'synthetic legacy record' AND transaction_amount = 12.34")).isOne();
         assertThat(count("SELECT COUNT(*) FROM ai_interactions WHERE owner_id IS NULL "

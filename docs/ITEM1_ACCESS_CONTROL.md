@@ -43,7 +43,9 @@ Acesso remoto depende de um proxy reverso HTTPS configurado deliberadamente. Sob
 | Rotacionar/revogar credencial | Negado | Negado | Permitido, com proteção administrativa |
 | Ler registros legados sem proprietário | Negado | Negado | Negado |
 
-O papel de administrador controla identidades e credenciais. Ele não confere acesso geral aos dados financeiros. O proprietário vem da autenticação; não pode ser selecionado por campo do corpo HTTP ou pelo texto enviado à IA. Revogação bloqueia novas requisições autenticadas, sem excluir os dados do principal. A própria conta e o último administrador ativo não podem ser revogados.
+O papel de administrador controla identidades e credenciais. Ele não confere acesso geral aos dados financeiros. Cada operação usa a identidade autenticada, inclusive nas ferramentas da IA. A revogação bloqueia novas requisições sem excluir os dados da conta. A própria conta e o último administrador ativo não podem ser revogados.
+
+Clientes devem enviar somente os campos previstos em cada corpo JSON. Propriedades extras, incluindo `ownerId` e `owner_id`, resultam em HTTP 400 antes de gravar a transação ou processar a mensagem do assistente. Na atualização de clientes antigos, remova campos adicionais e continue enviando a credencial no cabeçalho `Authorization`.
 
 A console H2 fica desabilitada. Caminhos fora de `/api/**` e dos endpoints Actuator permitidos são negados. A mesma política se aplica aos modos local e OpenAI; não há configuração para liberar a API sem autenticação.
 

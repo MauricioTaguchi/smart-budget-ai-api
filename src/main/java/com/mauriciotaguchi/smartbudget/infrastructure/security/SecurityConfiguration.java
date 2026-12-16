@@ -35,12 +35,12 @@ public class SecurityConfiguration {
                             response.setStatus(401);
                             response.setHeader("WWW-Authenticate", "Bearer");
                             response.setHeader("Cache-Control", "no-store");
-                            response.setContentType("application/json");
+                            response.setContentType("application/json;charset=UTF-8");
                             response.getWriter().write("{\"error\":\"Autenticação necessária.\"}");
                         })
                         .accessDeniedHandler((request, response, exception) -> {
                             response.setStatus(403);
-                            response.setContentType("application/json");
+                            response.setContentType("application/json;charset=UTF-8");
                             response.getWriter().write("{\"error\":\"Acesso negado.\"}");
                         }))
                 .addFilterBefore(new BearerTokenFilter(principals, tokens), AnonymousAuthenticationFilter.class);

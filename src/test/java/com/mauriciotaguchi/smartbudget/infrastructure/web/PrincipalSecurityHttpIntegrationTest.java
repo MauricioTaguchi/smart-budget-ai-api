@@ -88,6 +88,55 @@ class PrincipalSecurityHttpIntegrationTest {
     }
 
     @Test
+    void authenticationErrorsAreReadableAsUtf8Json() throws Exception {
+        var missing = request("GET", "/api/transactions", null, null);
+        var invalid = request("GET", "/api/transactions", "invalid", null);
+        assertStatus(missing, 401);
+        assertStatus(invalid, 401);
+        assertThat(string(missing, "$.error")).isEqualTo("Autenticação necessária.");
+        assertThat(string(invalid, "$.error")).isEqualTo("Credencial ausente ou inválida.");
+    }
+
+    @Test
+    void jsonRequestsCannotSupplyOwnershipOrChangeIdentity() throws Exception {
+        Principal user = newPrincipal("USER");
+        Principal other = newPrincipal("USER");
+        String transaction = """
+                {"type":"EXPENSE","amount":19.75,"description":"test","category":"TEST","ownerId":"%s"}
+                """.formatted(other.id());
+        String command = """
+                {"message":"Qual meu saldo?","owner_id":"%s"}
+                """.formatted(other.id());
+
+        assertStatus(request("POST", "/api/transactions", user.token(), transaction), 400);
+        assertStatus(request("POST", "/api/assistant/text", user.token(), command), 400);
+        for (Principal account : List.of(user, other)) {
+            assertThat(array(request("GET", "/api/transactions", account.token(), null))).isEmpty();
+            assertThat(array(request("GET", "/api/audits", account.token(), null))).isEmpty();
+        }
+    }
+
+    @Test
+    void reactivationRestoresOnlyTheOriginalOwnersDataAndRequiresANewCredential() throws Exception {
+        Principal user = newPrincipal("USER");
+        Principal other = newPrincipal("USER");
+        String id = createTransaction(user.token(), "INCOME", "12.00", "user");
+        String otherId = createTransaction(other.token(), "INCOME", "8.50", "other");
+        String adminPath = "/api/admin/principals/" + user.id();
+        assertStatus(request("POST", adminPath + "/revoke", ADMIN_TOKEN, null), 204);
+
+        HttpResponse<String> reactivated = request("POST", adminPath + "/rotate-token", ADMIN_TOKEN, null);
+        assertStatus(reactivated, 200);
+        assertNoStore(reactivated);
+        assertThat(string(reactivated, "$.id")).isEqualTo(user.id());
+        assertStatus(request("GET", "/api/transactions", user.token(), null), 401);
+        HttpResponse<String> rows = request("GET", "/api/transactions", string(reactivated, "$.token"), null);
+        assertStatus(rows, 200);
+        assertThat(array(rows)).hasSize(1);
+        assertThat(rows.body()).contains(id).doesNotContain(otherId);
+    }
+
+    @Test
     void usersAndAdministratorsSeeOnlyTheirOwnFinancialDataAndCannotDeleteForeignRows() throws Exception {
         Principal alice = newPrincipal("USER");
         Principal bob = newPrincipal("USER");
