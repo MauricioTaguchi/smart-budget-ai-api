@@ -1,7 +1,11 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.ai;
 
-import com.mauriciotaguchi.smartbudget.application.usecase.*;
+import com.mauriciotaguchi.smartbudget.application.usecase.CreateTransactionUseCase;
+import com.mauriciotaguchi.smartbudget.application.usecase.DeleteTransactionUseCase;
+import com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase;
+import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCase;
 import org.springframework.stereotype.Component;
+
 import java.util.UUID;
 
 @Component
@@ -19,7 +23,7 @@ public class FinancialToolsFactory {
         this.delete = delete;
     }
 
-    public FinancialTools forOwner(UUID trustedOwnerId) {
-        return new FinancialTools(trustedOwnerId, create, list, summary, delete);
+    public FinancialTools forOwner(UUID trustedOwnerId, AiCommandPolicy.Confirmation confirmation) {
+        return new FinancialTools(trustedOwnerId, confirmation, create, list, summary, delete);
     }
 }

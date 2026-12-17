@@ -44,6 +44,7 @@ class FinancialToolsOwnershipTest {
     private final ListTransactionsUseCase list = mock(ListTransactionsUseCase.class);
     private final GetFinancialSummaryUseCase summary = mock(GetFinancialSummaryUseCase.class);
     private final DeleteTransactionUseCase delete = mock(DeleteTransactionUseCase.class);
+    private final AiCommandPolicy policy = new AiCommandPolicy();
     private final FinancialToolsFactory factory = new FinancialToolsFactory(create, list, summary, delete);
 
     @Test
@@ -59,11 +60,14 @@ class FinancialToolsOwnershipTest {
                 BigDecimal.TEN.negate(), 1));
         when(create.execute(eq(alice), any())).thenReturn(aliceTransaction);
 
-        Map<String, ToolCallback> aliceCallbacks = callbacks(factory.forOwner(alice));
-        Map<String, ToolCallback> bobCallbacks = callbacks(factory.forOwner(bob));
+        Map<String, ToolCallback> bobCallbacks = callbacks(factory.forOwner(bob, AiCommandPolicy.Confirmation.NONE));
         long requestThreadId = Thread.currentThread().getId();
 
         for (boolean installForeignContext : List.of(false, true)) {
+            Map<String, ToolCallback> aliceCallbacks = callbacks(factory.forOwner(
+                    alice, policy.confirmation("CONFIRMAR despesa de 10")));
+            Map<String, ToolCallback> deletionCallbacks = callbacks(factory.forOwner(
+                    alice, policy.confirmation("CONFIRMAR excluir " + transactionId)));
             CompletableFuture.runAsync(() -> {
                 assertThat(Thread.currentThread().getId()).isNotEqualTo(requestThreadId);
                 SecurityContextHolder.clearContext();
@@ -82,7 +86,7 @@ class FinancialToolsOwnershipTest {
                             {"type":"EXPENSE","amount":10,"description":"Only Alice",\
                             "category":"TEST","confirmed":true}
                             """);
-                    aliceCallbacks.get("deleteFinancialTransaction").call(
+                    deletionCallbacks.get("deleteFinancialTransaction").call(
                             "{\"transactionId\":\"" + transactionId + "\",\"confirmed\":true}");
                 } finally {
                     SecurityContextHolder.clearContext();
@@ -115,7 +119,7 @@ class FinancialToolsOwnershipTest {
 
     @Test
     void modelVisibleSchemasExposeBusinessParametersButNoPrincipalOrOwnerSelector() {
-        Map<String, ToolCallback> tools = callbacks(factory.forOwner(UUID.randomUUID()));
+        Map<String, ToolCallback> tools = callbacks(factory.forOwner(UUID.randomUUID(), AiCommandPolicy.Confirmation.NONE));
         Map<String, Set<String>> expectedParameters = Map.of(
                 "registerTransaction", Set.of("type", "amount", "description", "category", "confirmed"),
                 "getFinancialSummary", Set.of(),
@@ -133,7 +137,7 @@ class FinancialToolsOwnershipTest {
 
     @Test
     void factoryRejectsMissingTrustedIdentityBeforeAnyFinancialOperation() {
-        assertThatThrownBy(() -> factory.forOwner(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> factory.forOwner(null, AiCommandPolicy.Confirmation.NONE)).isInstanceOf(NullPointerException.class);
         verifyNoInteractions(create, list, summary, delete);
     }
 

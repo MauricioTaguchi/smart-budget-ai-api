@@ -14,10 +14,13 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class FinancialTools {
 
     private final UUID ownerId;
+    private final AiCommandPolicy.Confirmation confirmation;
+    private final AtomicBoolean confirmationUsed = new AtomicBoolean();
 
     private final CreateTransactionUseCase createTransaction;
     private final ListTransactionsUseCase listTransactions;
@@ -26,12 +29,14 @@ public class FinancialTools {
 
     public FinancialTools(
             UUID ownerId,
+            AiCommandPolicy.Confirmation confirmation,
             CreateTransactionUseCase createTransaction,
             ListTransactionsUseCase listTransactions,
             GetFinancialSummaryUseCase getSummary,
             DeleteTransactionUseCase deleteTransaction
     ) {
         this.ownerId = java.util.Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
+        this.confirmation = java.util.Objects.requireNonNull(confirmation);
         this.createTransaction = createTransaction;
         this.listTransactions = listTransactions;
         this.getSummary = getSummary;
@@ -50,9 +55,10 @@ public class FinancialTools {
             @ToolParam(description = "Categoria financeira") String category,
             @ToolParam(description = "Verdadeiro somente após confirmação explícita do usuário") boolean confirmed
     ) {
-        requireConfirmation(confirmed);
+        TransactionType transactionType = TransactionType.from(type);
+        requireConfirmation(confirmed && confirmation.allowsRegistration(transactionType, amount));
         return createTransaction.execute(ownerId, new CreateTransactionCommand(
-                TransactionType.from(type),
+                transactionType,
                 amount,
                 description,
                 category
@@ -74,14 +80,18 @@ public class FinancialTools {
             @ToolParam(description = "UUID da transação") String transactionId,
             @ToolParam(description = "Verdadeiro somente após confirmação explícita do usuário") boolean confirmed
     ) {
-        requireConfirmation(confirmed);
-        deleteTransaction.execute(ownerId, UUID.fromString(transactionId));
+        UUID id = UUID.fromString(transactionId);
+        requireConfirmation(confirmed && confirmation.allowsDeletion(id));
+        deleteTransaction.execute(ownerId, id);
         return "Transação excluída com sucesso.";
     }
 
     private void requireConfirmation(boolean confirmed) {
         if (!confirmed) {
             throw new IllegalArgumentException("A operação exige confirmação explícita.");
+        }
+        if (!confirmationUsed.compareAndSet(false, true)) {
+            throw new IllegalArgumentException("Este comando já foi usado. Confira o extrato antes de repetir.");
         }
     }
 }

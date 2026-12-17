@@ -180,6 +180,27 @@ class PrincipalSecurityHttpIntegrationTest {
     }
 
     @Test
+    void previewAndAmbiguousAmountsLeaveTheBalanceUntouched() throws Exception {
+        String token = newPrincipal("USER").token();
+        String assistant = "/api/assistant/text";
+        for (String command : List.of("Despesa de 89,90", "Não confirmar despesa de 89,90",
+                "Confirmar despesa de 89,90?")) {
+            HttpResponse<String> preview = request("POST", assistant, token, "{\"message\":\"" + command + "\"}");
+            assertStatus(preview, 200);
+            assertThat(string(preview, "$.answer")).contains("Confirme antes de salvar");
+        }
+        assertStatus(request("POST", assistant, token, "{\"message\":\"Confirmar despesa de 12,34 ou 20\"}"), 400);
+        assertThat(array(request("GET", "/api/transactions", token, null))).isEmpty();
+
+        assertStatus(request("POST", assistant, token, "{\"message\":\"Confirmar receita de 1.200,50\"}"), 200);
+        assertStatus(request("POST", assistant, token, "{\"message\":\"Confirmar despesa de 89.90\"}"), 200);
+        HttpResponse<String> summary = request("GET", "/api/transactions/summary", token, null);
+        assertStatus(summary, 200);
+        assertThat(number(summary, "$.transactionCount").intValue()).isEqualTo(2);
+        assertThat(number(summary, "$.balance").doubleValue()).isEqualTo(1110.60);
+    }
+
+    @Test
     void assistantTransactionsAndAuditHistoryRemainScopedToTheAuthenticatedPrincipal() throws Exception {
         Principal alice = newPrincipal("USER");
         Principal bob = newPrincipal("USER");

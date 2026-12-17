@@ -2,7 +2,7 @@
 # Defina SMART_BUDGET_ADMIN_TOKEN e SMART_BUDGET_USER_TOKEN localmente.
 # Após criar um principal, guarde o token retornado em seu cofre e carregue-o
 # em SMART_BUDGET_USER_TOKEN. Nunca grave tokens neste arquivo.
-@baseUrl = http://localhost:8080
+@baseUrl = http://127.0.0.1:8080
 
 ### Probe público
 GET {{baseUrl}}/actuator/health
@@ -21,14 +21,40 @@ Content-Type: application/json
 GET {{baseUrl}}/api/admin/principals
 Authorization: Bearer {{$processEnv SMART_BUDGET_ADMIN_TOKEN}}
 
-### Confirmar criação no escopo do usuário autenticado
+### Prévia sem lançamento
 POST {{baseUrl}}/api/assistant/text
 Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
 Content-Type: application/json
 
 {
-  "message": "Confirmar despesa de 89,90 com supermercado na categoria alimentação"
+  "message": "Não confirmar despesa de 89,90"
 }
+
+### Conta nova deve ter zero lançamentos
+GET {{baseUrl}}/api/transactions/summary
+Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
+
+### Registrar a receita uma vez
+POST {{baseUrl}}/api/assistant/text
+Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
+Content-Type: application/json
+
+{
+  "message": "Confirmar receita de 1.200,50"
+}
+
+### Registrar a compra uma vez
+POST {{baseUrl}}/api/assistant/text
+Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
+Content-Type: application/json
+
+{
+  "message": "Confirmar despesa de 89.90"
+}
+
+### Saldo esperado na conta de teste após a sequência acima: 1110.60
+GET {{baseUrl}}/api/transactions/summary
+Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
 
 ### Consultar o próprio saldo
 POST {{baseUrl}}/api/assistant/text
@@ -41,10 +67,6 @@ Content-Type: application/json
 
 ### Somente transações próprias
 GET {{baseUrl}}/api/transactions
-Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
-
-### Somente resumo próprio
-GET {{baseUrl}}/api/transactions/summary
 Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
 
 ### Somente auditorias próprias

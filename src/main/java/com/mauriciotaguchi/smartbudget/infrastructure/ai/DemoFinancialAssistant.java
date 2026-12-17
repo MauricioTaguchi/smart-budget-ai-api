@@ -24,8 +24,9 @@ import java.util.Objects;
 @Profile("!openai")
 public class DemoFinancialAssistant implements FinancialAssistant {
 
-    private static final Pattern AMOUNT_PATTERN = Pattern.compile(
-            "(?<!\\d)(\\d{1,3}(?:\\.\\d{3})*(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)(?!\\d)"
+    private static final Pattern PREVIEW_TYPE = Pattern.compile(
+            "\\b(?:(despesas?|gastos?|gastei|paguei|comprei|saidas?)"
+            + "|receitas?|recebi|ganhei|ganhos?|salarios?|entradas?)\\b"
     );
 
     private static final Pattern CATEGORY_PATTERN = Pattern.compile(
@@ -87,18 +88,19 @@ public class DemoFinancialAssistant implements FinancialAssistant {
             return formatTransactions(listTransactions.execute(ownerId));
         }
 
-        TransactionType type = detectType(message);
+        AiCommandPolicy.Confirmation confirmation = commandPolicy.confirmation(originalMessage);
+        TransactionType type = confirmation.type() != null ? confirmation.type() : detectPreviewType(message);
 
         if (type != null) {
-            BigDecimal amount = extractAmount(originalMessage);
+            BigDecimal amount = Reais.extract(originalMessage);
             String category = extractCategory(originalMessage);
             String description = extractDescription(originalMessage, type);
 
-            if (!commandPolicy.isConfirmed(originalMessage)) {
+            if (!confirmation.allowsRegistration(type, amount)) {
                 String label = type == TransactionType.INCOME ? "receita" : "despesa";
                 return "Confirme antes de salvar: %s de R$ %s na categoria %s. "
                         .formatted(label, amount.toPlainString(), category)
-                        + "Reenvie o comando incluindo a palavra CONFIRMAR.";
+                        + "Para salvar, comece o comando com CONFIRMAR e repita o tipo e o valor.";
             }
 
             TransactionView saved = createTransaction.execute(ownerId,
@@ -123,34 +125,12 @@ public class DemoFinancialAssistant implements FinancialAssistant {
                 """.trim();
     }
 
-    private TransactionType detectType(String message) {
-        if (containsAny(message, "despesa", "gasto", "gastei", "paguei", "comprei", "saida")) {
-            return TransactionType.EXPENSE;
+    private TransactionType detectPreviewType(String message) {
+        Matcher match = PREVIEW_TYPE.matcher(message);
+        if (!match.find()) {
+            return null;
         }
-
-        if (containsAny(message, "receita", "recebi", "ganhei", "salario", "entrada")) {
-            return TransactionType.INCOME;
-        }
-
-        return null;
-    }
-
-    private BigDecimal extractAmount(String originalMessage) {
-        Matcher matcher = AMOUNT_PATTERN.matcher(originalMessage);
-
-        if (!matcher.find()) {
-            throw new IllegalArgumentException("Não encontrei um valor no comando.");
-        }
-
-        String raw = matcher.group(1);
-
-        if (raw.contains(",") && raw.contains(".")) {
-            raw = raw.replace(".", "").replace(",", ".");
-        } else if (raw.contains(",")) {
-            raw = raw.replace(",", ".");
-        }
-
-        return new BigDecimal(raw);
+        return match.group(1) != null ? TransactionType.EXPENSE : TransactionType.INCOME;
     }
 
     private String extractCategory(String originalMessage) {

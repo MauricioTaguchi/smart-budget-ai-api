@@ -1,41 +1,20 @@
 # Smart Budget AI API
 
-Backend financeiro em Java que transforma comandos em português em operações estruturadas, com interpretação local determinística e integração opcional com OpenAI para texto e voz.
+Ao digitar “não confirmar despesa de 89,90”, eu espero que o saldo continue igual. Esse caso virou um [teste da API](src/test/java/com/mauriciotaguchi/smartbudget/infrastructure/web/PrincipalSecurityHttpIntegrationTest.java). O ponto central é decidir quando uma frase em português autoriza um lançamento.
 
-[![CI](https://github.com/MauricioTaguchi/smart-budget-ai-api/actions/workflows/ci.yml/badge.svg)](https://github.com/MauricioTaguchi/smart-budget-ai-api/actions/workflows/ci.yml)
+| Mensagem no modo local | Efeito no extrato |
+|---|---|
+| `Despesa de 89,90 com mercado` | Mostra uma prévia. |
+| `Não confirmar despesa de 89,90` | Mantém o saldo e a quantidade de lançamentos. |
+| `Confirmar receita de 1.200,50` | Soma R$ 1.200,50. |
+| `Confirmar despesa de 89.90` | Subtrai R$ 89,90. |
+| `Confirmar despesa de 30 ou 40` | Recusa os dois valores na mesma instrução. |
 
-## Diferenciais técnicos
+O interpretador local usa regras em Java 17. O ponto em `1.200` separa milhares. Em `89.90`, separa centavos. O exemplo abaixo funciona sem chave externa.
 
-- arquitetura em domínio, aplicação e infraestrutura;
-- autenticação individual por token opaco em todos os perfis, inclusive no modo local e com `openai`;
-- transações, resumos, ferramentas de IA e auditorias limitados ao proprietário autenticado;
-- administradores criam identidades e revogam credenciais, sem acesso global aos dados financeiros;
-- Flyway para migrações versionadas e Hibernate em modo `validate`;
-- Tool Calling com confirmação explícita antes de criar ou excluir dados;
-- bloqueio de padrões comuns de prompt injection e limite de entrada;
-- auditoria com mascaramento de e-mail e dados de pagamento;
-- rastreamento por `X-Request-ID`, health probes e desligamento gracioso;
-- H2 para desenvolvimento e PostgreSQL com Docker Compose;
-- testes unitários e de autorização, relatório JaCoCo, CI e Dependabot.
+## Conferir o saldo em um banco descartável
 
-## Fluxo do assistente
-
-```mermaid
-flowchart TD
-    A[Token individual] --> B[Principal autenticado]
-    B --> C[Comando e política de entrada]
-    C --> D{Consulta ou mutação?}
-    D -->|Consulta| E[Leitura do próprio escopo]
-    D -->|Mutação| F{Confirmação explícita?}
-    F -->|Não| G[Prévia sem salvar]
-    F -->|Sim| H[Escrita no próprio escopo]
-    E --> I[Resposta e auditoria do proprietário]
-    H --> I
-```
-
-## Primeira execução local
-
-Requer Java 17. Em um banco novo, gere um token aleatório de 32 bytes e inicialize o administrador. O exemplo funciona em PowerShell, mantém o token na sessão e não imprime a credencial:
+Use JDK 17 e uma sessão nova do PowerShell no Windows. Na raiz do projeto, gere a credencial do primeiro administrador e inicie o servidor em outra janela. O exemplo força o modo local e um H2 em memória. Ao parar a aplicação, o banco é descartado.
 
 ```powershell
 $bootstrapBytes = New-Object byte[] 32
@@ -44,60 +23,62 @@ try { $bootstrapRandom.GetBytes($bootstrapBytes) } finally { $bootstrapRandom.Di
 $env:APP_BOOTSTRAP_ADMIN_TOKEN = [Convert]::ToBase64String($bootstrapBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 $env:APP_BOOTSTRAP_ADMIN_USERNAME = 'bootstrap-admin'
 $adminHeaders = @{ Authorization = "Bearer $env:APP_BOOTSTRAP_ADMIN_TOKEN" }
-
-.\mvnw.cmd spring-boot:run
+$env:SPRING_DATASOURCE_URL = 'jdbc:h2:mem:smartbudget_demo'
+$env:SPRING_PROFILES_ACTIVE = 'demo'
+Start-Process -FilePath '.\mvnw.cmd' -ArgumentList 'spring-boot:run'
+Remove-Item Env:APP_BOOTSTRAP_ADMIN_TOKEN, Env:APP_BOOTSTRAP_ADMIN_USERNAME
+Remove-Item Env:SPRING_DATASOURCE_URL, Env:SPRING_PROFILES_ACTIVE
 ```
 
-A API inicia em `http://127.0.0.1:8080` e, na execução direta, escuta apenas a interface local por padrão (`SERVER_ADDRESS=127.0.0.1`). Guarde a credencial em um gerenciador de segredos local antes de encerrar a sessão. Não a coloque em commits, screenshots ou exemplos compartilhados. O token de bootstrap só cria o primeiro administrador; alterar a variável depois não redefine credenciais existentes.
-
-Use o terminal com o token carregado para os comandos abaixo. Se o servidor estiver ocupando esse terminal, execute os comandos em outra sessão com a credencial recuperada do seu gerenciador de segredos e `$adminHeaders` configurado localmente.
+Quando `http://127.0.0.1:8080/actuator/health` responder com `UP`, use a mesma sessão para criar a conta de teste. Evite exibir `$principal`, que contém o token individual.
 
 ```powershell
-$principalRequest = @{ username = 'finance-user-01'; role = 'USER' } | ConvertTo-Json
-$principal = Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/api/admin/principals' `
-  -Headers $adminHeaders -ContentType 'application/json' -Body $principalRequest
+$api = 'http://127.0.0.1:8080/api'
+$principal = Invoke-RestMethod -Method Post -Uri "$api/admin/principals" `
+  -Headers $adminHeaders -ContentType 'application/json' `
+  -Body '{"username":"finance-user-01","role":"USER"}'
 $userHeaders = @{ Authorization = "Bearer $($principal.token)" }
 
-$command = @{ message = 'Confirmar despesa de 89,90 com mercado na categoria alimentação' } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/api/assistant/text' `
-  -Headers $userHeaders -ContentType 'application/json' -Body $command
+function Send-BudgetCommand([string]$Message) {
+  $body = @{ message = $Message } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "$api/assistant/text" -Headers $userHeaders `
+    -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+}
+
+Send-BudgetCommand 'Não confirmar despesa de 89,90'
+Invoke-RestMethod -Uri "$api/transactions/summary" -Headers $userHeaders
+
+Send-BudgetCommand 'Confirmar receita de 1.200,50'
+Send-BudgetCommand 'Confirmar despesa de 89.90'
+Invoke-RestMethod -Uri "$api/transactions/summary" -Headers $userHeaders
 ```
 
-O token de cada principal aparece apenas na criação ou rotação. O banco guarda seu hash SHA-256, não a credencial utilizável. O identificador `username` pode ser um apelido operacional; não é necessário cadastrar e-mail ou CPF. Sem `CONFIRMAR`, o assistente apresenta a operação, mas não grava.
+A primeira consulta deve indicar zero lançamentos. Na segunda, confira `transactionCount = 2` e `balance = 1110.60`. O arquivo [requests.http](requests.http) permite repetir a sequência uma requisição por vez.
 
-Sem administrador ativo, a aplicação recusa iniciar se não houver bootstrap válido na primeira instalação. Além do formato canônico de 43 caracteres, o bootstrap rejeita entradas com menos de 12 caracteres distintos para impedir valores obviamente repetitivos. Essa verificação não comprova aleatoriedade: gere sempre o segredo com a fonte criptográfica do exemplo. Não existem credenciais padrão nem exceção de autenticação para o modo local.
+## O que a confirmação autoriza
 
-## Executar com OpenAI
+Comece a instrução com `CONFIRMAR` ou `CONFIRMO` e inclua o tipo e o valor. O assistente avalia cada mensagem separadamente. Uma prévia pode aparecer na auditoria mesmo quando o extrato continua vazio. Reenviar uma confirmação válida em outra requisição pode duplicar a operação.
 
-Configure `OPENAI_API_KEY` por variável de ambiente ou cofre de segredos e ative o perfil `openai`. A credencial da OpenAI não autentica clientes desta API. O cabeçalho `Authorization: Bearer ...` continua obrigatório, mesmo quando `openai` é o único perfil ativo.
+No modo local, a exclusão está disponível pela rota HTTP. No perfil `openai`, a ferramenta de exclusão exige `CONFIRMAR excluir <UUID>`. As rotas diretas de criação e exclusão usam a autenticação da API e dispensam a confirmação por texto. Leia [como o servidor confere cada operação](docs/ARQUITETURA.md).
 
-```powershell
-$env:SPRING_PROFILES_ACTIVE = 'openai'
-.\mvnw.cmd spring-boot:run
-```
+## Configuração e dados existentes
 
-Um arquivo `.env.local` não é carregado automaticamente pelo Spring Boot: exporte suas variáveis no processo ou use a configuração do ambiente de execução. Nunca coloque uma chave real em `application.properties`, `.env.example` ou README.
+- **Execução direta.** Sem a variável do exemplo, o H2 usa o arquivo local em `./data/smartbudget`. O servidor escuta em `127.0.0.1`. Para acesso remoto, use um proxy HTTPS e restrinja a porta da aplicação.
+- **Credenciais.** O primeiro administrador exige um token aleatório de 32 bytes em Base64 URL-safe sem padding. Guarde os tokens de uma instalação persistente em um cofre. Só aparecem na criação ou rotação. Trocar a variável de inicialização não redefine uma conta existente.
+- **Texto e voz com provedor externo.** O perfil `openai` envia conteúdo ao provedor e exige `OPENAI_API_KEY`. O token individual da API continua obrigatório. Exporte os segredos no processo. O Spring Boot não lê `.env.local` automaticamente.
+- **PostgreSQL.** O [Compose](compose.yaml) ativa `prod,openai` e publica a porta apenas na máquina local. Para um banco novo, configure os segredos em uma cópia local de `.env.example` chamada `.env`, execute `mvn package` e depois `docker compose up --build`.
+- **Migração.** Antes de conectar uma base existente, faça backup e ensaie a restauração e as migrações conforme o [guia de acesso](docs/ITEM1_ACCESS_CONTROL.md). O Flyway exige verificação explícita do esquema legado. Registros sem proprietário ficam preservados e fora das consultas da API.
 
-## PostgreSQL com Docker Compose
-
-Para banco vazio, copie `.env.example` para `.env`, preencha os segredos localmente, execute `.\mvnw.cmd package` e então `docker compose up --build`. Confira os perfis do Compose antes de iniciar: `openai` habilita o processamento externo.
-
-O Compose publica a API apenas em `127.0.0.1:8080`, acessível na própria máquina. Dentro do contêiner, define `SERVER_ADDRESS=0.0.0.0` para permitir esse encaminhamento; a porta publicada no host continua restrita à interface local. `APP_BOOTSTRAP_ADMIN_TOKEN` pode ser removido da configuração após a criação e guarda segura da credencial inicial, desde que exista administrador ativo. Na primeira instalação, deixar a variável vazia faz a aplicação falhar ao iniciar; o Compose não fornece uma credencial padrão.
-
-Para banco existente, **não execute a versão nova antes do preflight e backup** descritos em [ITEM1_ACCESS_CONTROL.md](docs/ITEM1_ACCESS_CONTROL.md). A aplicação não cria um baseline automático. Linhas legadas sem proprietário ficam preservadas e fora do alcance das APIs; seu dono não é inferido de descrições, e-mails ou comandos.
-
-O uso remoto requer um proxy reverso HTTPS configurado explicitamente, mantendo a porta HTTP da aplicação sem acesso público direto. Na execução direta, altere `SERVER_ADDRESS` apenas quando necessário para esse proxy; no Compose, preserve a restrição da porta publicada no host. O endereço HTTP dos exemplos é destinado ao desenvolvimento local.
-
-## Endpoints
+## Rotas
 
 | Método | Endpoint | Acesso e função |
 |---|---|---|
-| POST | `/api/admin/principals` | `ADMIN`: cria principal e entrega o token uma vez |
+| POST | `/api/admin/principals` | `ADMIN`: cria uma conta e entrega o token uma vez |
 | GET | `/api/admin/principals` | `ADMIN`: lista identidades, sem token nem hash |
-| POST | `/api/admin/principals/{id}/rotate-token` | `ADMIN`: substitui o token, reativa o principal e entrega o novo uma vez |
-| POST | `/api/admin/principals/{id}/revoke` | `ADMIN`: revoga o acesso do principal |
+| POST | `/api/admin/principals/{id}/rotate-token` | `ADMIN`: substitui o token, reativa a conta e entrega o novo uma vez |
+| POST | `/api/admin/principals/{id}/revoke` | `ADMIN`: revoga o acesso da conta |
 | POST | `/api/assistant/text` | autenticado: interpreta comando no próprio escopo |
-| POST | `/api/assistant/voice` | autenticado: transcreve comando e devolve MP3 no próprio escopo |
+| POST | `/api/assistant/voice` | autenticado: transcreve o áudio e devolve MP3 no perfil `openai` |
 | POST | `/api/transactions` | autenticado: cria transação com proprietário obtido da autenticação |
 | GET | `/api/transactions` | autenticado: lista somente as próprias transações |
 | GET | `/api/transactions/summary` | autenticado: resume somente as próprias transações |
@@ -106,26 +87,8 @@ O uso remoto requer um proxy reverso HTTPS configurado explicitamente, mantendo 
 | GET | `/actuator/health` e subcaminhos | probe público de disponibilidade |
 | GET | demais endpoints Actuator expostos | `ADMIN`: informações operacionais |
 
-Administradores também têm um escopo financeiro individual. O papel `ADMIN` não permite consultar transações ou auditorias de outros usuários. Não é possível revogar a si próprio nem desativar o último administrador ativo. Revogar uma credencial não exclui os registros financeiros do principal. A console H2 fica desabilitada.
+O administrador gerencia credenciais. Consultas de transações, resumos e auditorias usam sempre o titular do token, inclusive quando ele é administrador. A revogação preserva os registros financeiros. A API bloqueia a revogação da própria conta e protege o último administrador ativo. O controle de acesso cobre parte das obrigações de privacidade. Retenção, exportação e eliminação integral por titular continuam pendentes.
 
 ## Testes
 
-```powershell
-.\mvnw.cmd verify
-```
-
-Os testes usam H2 e IA externa desativada. Além das regras financeiras e de confirmação, a suíte verifica autenticação, isolamento entre principais, autorização administrativa e tratamento do legado sem proprietário.
-
-## Limites atuais
-
-- Esta etapa implementa identidade, autorização e segregação por proprietário; não constitui uma adequação completa à LGPD.
-- Política e ciência versionada, direitos do titular, exportação/exclusão integral, prazo de retenção e minimização de logs/auditorias continuam pendentes.
-- A administração é feita por API. Não foi criada interface administrativa, cadastro público nem recuperação por e-mail/CPF.
-- A identidade operacional não comprova a identidade civil de uma pessoa. O token deve ser entregue por canal privado ao usuário correto.
-- Tokens opacos não têm fluxo automático de recuperação. Um administrador ativo deve rotacionar ou revogar credenciais; guarde o acesso administrativo de forma recuperável.
-- O modo local usa regras e não substitui a compreensão de um modelo.
-- O perfil `openai` continua enviando conteúdo ao provedor conforme a integração existente; esta etapa não altera esse fluxo nem sua retenção.
-
-## Autor
-
-**Mauricio Taguchi** · [LinkedIn](https://www.linkedin.com/in/mauriciotaguchi/) · [GitHub](https://github.com/MauricioTaguchi)
+Execute `mvn verify` com Maven 3.9 e JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
