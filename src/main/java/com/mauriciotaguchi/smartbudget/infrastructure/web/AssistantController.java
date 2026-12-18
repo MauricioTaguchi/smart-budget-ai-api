@@ -3,6 +3,7 @@ package com.mauriciotaguchi.smartbudget.infrastructure.web;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.AssistantTextResult;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.AssistantVoiceResult;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.FinancialAssistant;
+import com.mauriciotaguchi.smartbudget.infrastructure.ai.VoicePreview;
 import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency;
 import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency.Operation;
 import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
@@ -60,6 +61,38 @@ public class AssistantController {
             @RequestHeader(value = FinancialIdempotency.HEADER, required = false) String key,
             @RequestPart("audio") MultipartFile audio
     ) throws IOException {
+        AssistantVoiceResult result = processAudio(principal, key, audio, true);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.parseMediaType("audio/mpeg"));
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("resposta.mp3", StandardCharsets.UTF_8)
+                .build());
+        headers.add("X-Assistant-Mode", result.mode());
+        headers.add("X-Assistant-Read-Only", "true");
+        headers.setCacheControl("no-store");
+
+        return ResponseEntity.ok()
+                .headers(headers)
+                .body(result.audio());
+    }
+
+    @PostMapping(value = "/voice/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<VoicePreview> voicePreview(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @RequestHeader(value = FinancialIdempotency.HEADER, required = false) String key,
+            @RequestPart("audio") MultipartFile audio
+    ) throws IOException {
+        AssistantVoiceResult result = processAudio(principal, key, audio, false);
+        return ResponseEntity.ok()
+                .header("X-Assistant-Read-Only", "true")
+                .header("X-Assistant-Mode", result.mode())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(result.preview());
+    }
+
+    private AssistantVoiceResult processAudio(AuthenticatedPrincipal principal, String key,
+                                              MultipartFile audio, boolean synthesize) throws IOException {
         if (audio.isEmpty()) {
             throw new IllegalArgumentException("O arquivo de áudio está vazio.");
         }
@@ -74,19 +107,8 @@ public class AssistantController {
             }
         };
 
-        var write = idempotency.voice(principal.id(), key, content);
-        AssistantVoiceResult result = assistant.processVoice(principal.id(), resource, write);
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType("audio/mpeg"));
-        headers.setContentDisposition(ContentDisposition.attachment()
-                .filename("resposta.mp3", StandardCharsets.UTF_8)
-                .build());
-        headers.add("X-Assistant-Mode", result.mode());
-
-        return ResponseEntity.ok()
-                .headers(headers)
-                .body(result.audio());
+        var receipt = idempotency.voice(principal.id(), key, content);
+        return assistant.processVoice(principal.id(), resource, receipt, synthesize);
     }
 
     private static String neutralFilename(String original) {

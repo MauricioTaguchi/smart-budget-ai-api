@@ -2,6 +2,8 @@ package com.mauriciotaguchi.smartbudget.infrastructure.persistence;
 
 import com.mauriciotaguchi.smartbudget.domain.model.FinancialTransaction;
 import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
+import com.mauriciotaguchi.smartbudget.domain.repository.TransactionTotal;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -23,12 +25,16 @@ public class TransactionRepositoryAdapter implements TransactionRepository {
     }
 
     @Override
-    public List<FinancialTransaction> findAllByOwnerId(UUID ownerId) {
+    public StatementPage findPageByOwnerId(UUID ownerId, int page, int size) {
         java.util.Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
-        return repository.findAllByOwnerIdOrderByOccurredAtDesc(ownerId)
-                .stream()
-                .map(TransactionJpaEntity::toDomain)
-                .toList();
+        var slice = repository.findByOwnerIdOrderByOccurredAtDescIdDesc(ownerId, PageRequest.of(page, size));
+        return new StatementPage(slice.stream().map(TransactionJpaEntity::toDomain).toList(), slice.hasNext());
+    }
+
+    @Override
+    public List<TransactionTotal> totalsByOwnerId(UUID ownerId) {
+        java.util.Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
+        return repository.totalsByOwnerId(ownerId);
     }
 
     @Override

@@ -1,6 +1,7 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.ai;
 
 import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialWrite;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.VoiceReceipt;
 import org.springframework.ai.audio.transcription.TranscriptionModel;
 import org.springframework.ai.audio.tts.TextToSpeechModel;
 import org.springframework.ai.chat.client.ChatClient;
@@ -22,9 +23,6 @@ public class OpenAiFinancialAssistant implements FinancialAssistant {
             Para CONFIRMAR EXCLUSÃO chame deleteFinancialTransaction com confirmed=true.
             Use uma única ferramenta e não solicite dados adicionais.
             """;
-    private static final String VOICE_RECEIPT = "Operação concluída. Consulte o extrato por texto.";
-    private static final String VOICE_GUIDANCE =
-            "Para consultar seu extrato, ver seu saldo ou revisar um lançamento, use o assistente de texto.";
 
     private final ChatClient chatClient;
     private final TranscriptionModel transcriptionModel;
@@ -56,7 +54,6 @@ public class OpenAiFinancialAssistant implements FinancialAssistant {
         Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
         try {
             String answer = write.previousAnswer().orElseGet(() -> generateAnswer(ownerId, message, write));
-            auditService.success(ownerId, "TEXT");
             return new AssistantTextResult(message, answer, "openai");
         } catch (RuntimeException exception) {
             auditService.failure(ownerId, "TEXT");
@@ -65,42 +62,28 @@ public class OpenAiFinancialAssistant implements FinancialAssistant {
     }
 
     @Override
-    public AssistantVoiceResult processVoice(UUID ownerId, Resource audio, FinancialWrite write) {
+    public AssistantVoiceResult processVoice(UUID ownerId, Resource audio, VoiceReceipt receipt, boolean synthesize) {
         Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
-
         try {
-            var previous = write.previousAnswer();
-            String transcript = previous.isPresent() ? "" : provider(() -> transcriptionModel.transcribe(audio));
-            // A transcript, statement, preview or stored receipt must never become a speech prompt.
-            String answer = previous.isPresent() ? VOICE_RECEIPT : voiceReply(ownerId, transcript, write);
-            byte[] generatedAudio = provider(() -> textToSpeechModel.call(answer));
-
+            VoicePreview preview = receipt.alreadyProcessed() ? VoicePreview.previous()
+                    : VoicePreview.from(commandPolicy, provider(() -> transcriptionModel.transcribe(audio)));
+            // Only fixed guidance, never a transcript or financial field, reaches speech synthesis.
+            byte[] generatedAudio = synthesize ? provider(() -> textToSpeechModel.call(preview.guidance())) : null;
             auditService.success(ownerId, "VOICE");
-            return new AssistantVoiceResult(
-                    transcript,
-                    answer,
-                    generatedAudio,
-                    "openai"
-            );
+            return new AssistantVoiceResult(preview, generatedAudio, "openai");
         } catch (RuntimeException exception) {
             auditService.failure(ownerId, "VOICE");
             throw exception;
         }
     }
 
-    private String voiceReply(UUID ownerId, String transcript, FinancialWrite write) {
-        commandPolicy.validate(transcript);
-        var confirmation = commandPolicy.confirmation(transcript);
-        if (confirmation == AiCommandPolicy.Confirmation.NONE) return VOICE_GUIDANCE;
-        executeConfirmed(ownerId, confirmation, write);
-        return VOICE_RECEIPT;
-    }
-
     private String generateAnswer(UUID ownerId, String message, FinancialWrite write) {
         commandPolicy.validate(message);
         var confirmation = commandPolicy.confirmation(message);
         if (confirmation == AiCommandPolicy.Confirmation.NONE) {
-            return financialToolsFactory.localAnswer(ownerId, message, commandPolicy);
+            String answer = financialToolsFactory.localAnswer(ownerId, message, commandPolicy);
+            auditService.success(ownerId, "TEXT");
+            return answer;
         }
         return executeConfirmed(ownerId, confirmation, write);
     }
@@ -116,7 +99,9 @@ public class OpenAiFinancialAssistant implements FinancialAssistant {
             // A callback may have committed before the response was interrupted.
             // Discard provider errors and rely on the same local outcome check below.
         }
-        String result = write.previousAnswer().orElseGet(tools::acknowledgement);
+        // Never turn an already committed callback into a failure by reading the database again.
+        String result = tools.finish();
+        if (result == null) result = write.previousAnswer().orElse(null);
         if (result == null) {
             throw new AiProviderUnavailableException("Operação sem confirmação do servidor. Confira o extrato.");
         }

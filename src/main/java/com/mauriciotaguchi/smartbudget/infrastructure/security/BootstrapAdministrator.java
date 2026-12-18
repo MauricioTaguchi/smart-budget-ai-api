@@ -1,12 +1,13 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.security;
 
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 @Component
-public class BootstrapAdministrator implements ApplicationRunner {
+@Lazy(false)
+public class BootstrapAdministrator implements SmartInitializingSingleton {
     private final PrincipalAdministrationService administration;
     private final String token;
     private final String username;
@@ -19,6 +20,9 @@ public class BootstrapAdministrator implements ApplicationRunner {
         this.username = username;
     }
 
+    // Finish the bootstrap transaction before the embedded server accepts requests.
     @Override
-    public void run(ApplicationArguments args) { administration.bootstrap(token, username); }
+    public void afterSingletonsInstantiated() {
+        administration.bootstrap(token, username);
+    }
 }

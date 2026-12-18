@@ -40,7 +40,7 @@ final class LocalFinancialQueries {
 
         if (containsAny(message, "listar", "liste", "extrato", "transacoes", "movimentacoes",
                 "lancamentos", "historico", "ultimos gastos", "gastos recentes")) {
-            return formatTransactions(listTransactions.execute(ownerId));
+            return formatTransactions(listTransactions.execute(ownerId, 0, ListTransactionsUseCase.DEFAULT_SIZE));
         }
 
         TransactionType type = detectPreviewType(message);
@@ -87,7 +87,8 @@ final class LocalFinancialQueries {
         ).replace("\n", " ").trim();
     }
 
-    private String formatTransactions(List<TransactionView> transactions) {
+    private String formatTransactions(ListTransactionsUseCase.Page page) {
+        List<TransactionView> transactions = page.items();
         if (transactions.isEmpty()) {
             return "Nenhuma transação foi cadastrada.";
         }
@@ -109,6 +110,11 @@ final class LocalFinancialQueries {
             }
         }
 
+        if (page.hasNext()) {
+            result.append(". Mostrando os %d lançamentos mais recentes. ".formatted(transactions.size()))
+                    .append("Para continuar, consulte GET /api/transactions?page=1&size=")
+                    .append(ListTransactionsUseCase.DEFAULT_SIZE).append(".");
+        }
         return result.toString();
     }
 }

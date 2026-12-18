@@ -54,8 +54,8 @@ class FinancialToolsOwnershipTest {
         UUID transactionId = UUID.randomUUID();
         TransactionView aliceTransaction = new TransactionView(transactionId, TransactionType.EXPENSE,
                 BigDecimal.TEN, "Only Alice", "TEST", LocalDateTime.now());
-        when(list.execute(alice)).thenReturn(List.of(aliceTransaction));
-        when(list.execute(bob)).thenReturn(List.of());
+        when(list.execute(alice, 0, 50)).thenReturn(new ListTransactionsUseCase.Page(List.of(aliceTransaction), false));
+        when(list.execute(bob, 0, 50)).thenReturn(new ListTransactionsUseCase.Page(List.of(), false));
         when(summary.execute(alice)).thenReturn(new FinancialSummary(BigDecimal.ZERO, BigDecimal.TEN,
                 BigDecimal.TEN.negate(), 1));
         when(create.execute(eq(alice), any())).thenReturn(aliceTransaction);
@@ -64,9 +64,9 @@ class FinancialToolsOwnershipTest {
 
         for (boolean installForeignContext : List.of(false, true)) {
             Map<String, ToolCallback> aliceCallbacks = callbacks(factory.forOwner(
-                    alice, policy.confirmation("CONFIRMAR despesa de 10 na categoria TEST")));
+                    alice, policy.confirmation("CONFIRMAR despesa de 10 na categoria TEST"), StubWrite.DIRECT));
             Map<String, ToolCallback> deletionCallbacks = callbacks(factory.forOwner(
-                    alice, policy.confirmation("CONFIRMAR excluir " + transactionId)));
+                    alice, policy.confirmation("CONFIRMAR excluir " + transactionId), StubWrite.DIRECT));
             CompletableFuture.runAsync(() -> {
                 assertThat(Thread.currentThread().getId()).isNotEqualTo(requestThreadId);
                 SecurityContextHolder.clearContext();
@@ -102,8 +102,8 @@ class FinancialToolsOwnershipTest {
             }
         }).get(15, TimeUnit.SECONDS);
 
-        verify(list, times(2)).execute(alice);
-        verify(list).execute(bob);
+        verify(list, times(2)).execute(alice, 0, 50);
+        verify(list).execute(bob, 0, 50);
         verify(summary, times(2)).execute(alice);
         verify(create, times(2)).execute(eq(alice), argThat(command ->
                 command.type() == TransactionType.EXPENSE
@@ -116,7 +116,7 @@ class FinancialToolsOwnershipTest {
 
     @Test
     void modelHasNoReaderOrParametersForIdentityTransactionIdDescriptionOrCategory() {
-        Map<String, ToolCallback> tools = callbacks(factory.forOwner(UUID.randomUUID(), AiCommandPolicy.Confirmation.NONE));
+        Map<String, ToolCallback> tools = callbacks(factory.forOwner(UUID.randomUUID(), AiCommandPolicy.Confirmation.NONE, StubWrite.DIRECT));
         Map<String, Set<String>> expectedParameters = Map.of(
                 "registerTransaction", Set.of("type", "amount", "confirmed"),
                 "deleteFinancialTransaction", Set.of("confirmed"));
@@ -133,7 +133,7 @@ class FinancialToolsOwnershipTest {
 
     @Test
     void factoryRejectsMissingTrustedIdentityBeforeAnyFinancialOperation() {
-        assertThatThrownBy(() -> factory.forOwner(null, AiCommandPolicy.Confirmation.NONE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> factory.forOwner(null, AiCommandPolicy.Confirmation.NONE, StubWrite.DIRECT)).isInstanceOf(NullPointerException.class);
         verifyNoInteractions(create, list, summary, delete);
     }
 
