@@ -8,22 +8,25 @@ import com.mauriciotaguchi.smartbudget.application.usecase.DeleteTransactionUseC
 import com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase;
 import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCase;
 import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency.Operation;
+import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
 import com.mauriciotaguchi.smartbudget.infrastructure.web.dto.CreateTransactionRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
-import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
 
 @RestController
 @RequestMapping("/api/transactions")
@@ -33,29 +36,36 @@ public class TransactionController {
     private final ListTransactionsUseCase listTransactions;
     private final GetFinancialSummaryUseCase getSummary;
     private final DeleteTransactionUseCase deleteTransaction;
+    private final FinancialIdempotency idempotency;
 
     public TransactionController(
             CreateTransactionUseCase createTransaction,
             ListTransactionsUseCase listTransactions,
             GetFinancialSummaryUseCase getSummary,
-            DeleteTransactionUseCase deleteTransaction
+            DeleteTransactionUseCase deleteTransaction,
+            FinancialIdempotency idempotency
     ) {
         this.createTransaction = createTransaction;
         this.listTransactions = listTransactions;
         this.getSummary = getSummary;
         this.deleteTransaction = deleteTransaction;
+        this.idempotency = idempotency;
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public TransactionView create(@AuthenticationPrincipal AuthenticatedPrincipal principal,
+                                  @RequestHeader(value = FinancialIdempotency.HEADER, required = false) String key,
                                   @Valid @RequestBody CreateTransactionRequest request) {
-        return createTransaction.execute(principal.id(), new CreateTransactionCommand(
+        var command = new CreateTransactionCommand(
                 TransactionType.from(request.type()),
                 request.amount(),
                 request.description(),
                 request.category()
-        ));
+        );
+        var write = idempotency.bind(principal.id(), Operation.CREATE, key, command.type().name(),
+                command.amount().stripTrailingZeros().toString(), command.description(), command.category());
+        return write.create(() -> createTransaction.execute(principal.id(), command));
     }
 
     @GetMapping
@@ -70,7 +80,9 @@ public class TransactionController {
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@AuthenticationPrincipal AuthenticatedPrincipal principal, @PathVariable UUID id) {
-        deleteTransaction.execute(principal.id(), id);
+    public void delete(@AuthenticationPrincipal AuthenticatedPrincipal principal, @PathVariable UUID id,
+                       @RequestHeader(value = FinancialIdempotency.HEADER, required = false) String key) {
+        var write = idempotency.bind(principal.id(), Operation.DELETE, key, id.toString());
+        write.delete(id, () -> deleteTransaction.execute(principal.id(), id));
     }
 }

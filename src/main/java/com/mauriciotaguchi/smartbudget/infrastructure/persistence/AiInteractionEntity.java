@@ -7,7 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.Objects;
 
@@ -19,7 +19,7 @@ public class AiInteractionEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "owner_id")
+    @Column(name = "owner_id", nullable = false)
     private UUID ownerId;
 
     @Column(nullable = false, length = 20)
@@ -28,20 +28,11 @@ public class AiInteractionEntity {
     @Column(nullable = false, length = 20)
     private String mode;
 
-    @Column(name = "input_text", nullable = false, length = 2000)
-    private String inputText;
-
-    @Column(name = "response_text", length = 4000)
-    private String responseText;
-
     @Column(nullable = false, length = 20)
     private String status;
 
-    @Column(name = "error_message", length = 2000)
-    private String errorMessage;
-
     @Column(name = "created_at", nullable = false)
-    private LocalDateTime createdAt;
+    private Instant createdAt;
 
     protected AiInteractionEntity() {
     }
@@ -50,19 +41,13 @@ public class AiInteractionEntity {
             UUID ownerId,
             String channel,
             String mode,
-            String inputText,
-            String responseText,
             String status,
-            String errorMessage,
-            LocalDateTime createdAt
+            Instant createdAt
     ) {
         this.ownerId = Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
         this.channel = channel;
         this.mode = mode;
-        this.inputText = inputText;
-        this.responseText = responseText;
         this.status = status;
-        this.errorMessage = errorMessage;
         this.createdAt = createdAt;
     }
 
@@ -78,23 +63,11 @@ public class AiInteractionEntity {
         return mode;
     }
 
-    public String getInputText() {
-        return inputText;
-    }
-
-    public String getResponseText() {
-        return responseText;
-    }
-
     public String getStatus() {
         return status;
     }
 
-    public String getErrorMessage() {
-        return errorMessage;
-    }
-
-    public LocalDateTime getCreatedAt() {
+    public Instant getCreatedAt() {
         return createdAt;
     }
 }

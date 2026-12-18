@@ -63,7 +63,9 @@ A primeira consulta deve indicar zero lançamentos. Na segunda, confira `transac
 
 Comece com `CONFIRMAR` ou `CONFIRMO`, indique o tipo e escreva um único valor numérico em reais. Para escolher a categoria, use uma palavra, como em `Confirmar despesa de R$ 89,90 na categoria ALIMENTAÇÃO`. Para nomes compostos, use hífen ou sublinhado. O assistente aceita até duas casas decimais e trata espaços comuns e inseparáveis da mesma forma.
 
-Condições, desistências, outras moedas, multiplicadores e texto livre depois da instrução impedem a gravação. Uma prévia pode aparecer na auditoria mesmo quando o extrato continua vazio. Cada pedido é independente. Reenviar uma confirmação válida em outra requisição pode duplicar a operação.
+Condições, desistências, outras moedas, multiplicadores e texto livre depois da instrução impedem a gravação. A auditoria registra o evento de uma prévia sem guardar o texto ou alterar o extrato.
+
+**Para repetir uma operação após falha de rede**, envie `Idempotency-Key` desde a primeira tentativa. Gere um UUID por operação e reutilize a mesma chave, conta, rota e conteúdo por até 24 horas. O servidor aplica a mudança financeira uma só vez, mesmo com pedidos simultâneos. Sem a chave, o reenvio pode duplicar o lançamento. Consulte [exemplos e respostas de conflito](docs/IDEMPOTENCY.md).
 
 No modo local, a exclusão está disponível pela rota HTTP. No perfil `openai`, a ferramenta de exclusão exige `CONFIRMAR excluir <UUID>`. As rotas diretas de criação e exclusão usam a autenticação da API e dispensam a confirmação por texto. Leia [como o servidor confere cada operação](docs/ARQUITETURA.md).
 
@@ -73,7 +75,7 @@ Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para
 
 - **Execução direta.** Sem a variável do exemplo, o H2 usa o arquivo local em `./data/smartbudget`. O servidor escuta em `127.0.0.1`. Para acesso remoto, use um proxy HTTPS e restrinja a porta da aplicação.
 - **Credenciais.** O primeiro administrador exige um token aleatório de 32 bytes em Base64 URL-safe sem padding. Guarde os tokens de uma instalação persistente em um cofre. Só aparecem na criação ou rotação. Trocar a variável de inicialização não redefine uma conta existente.
-- **Texto e voz com provedor externo.** O perfil `openai` envia conteúdo ao provedor e exige `OPENAI_API_KEY`. O token individual da API continua obrigatório. Exporte os segredos no processo. O Spring Boot não lê `.env.local` automaticamente.
+- **Texto e voz com provedor externo.** O perfil `openai` exige `OPENAI_API_KEY`. Extrato, saldo e prévias por texto são locais. O chat recebe apenas o tipo e valor da criação confirmada ou a instrução de exclusão sem UUID. A transcrição recebe o áudio original e a síntese usa frases fixas. Consulte os [limites de envio](docs/PRIVACIDADE.md#perfil-externo). O token individual da API continua obrigatório. Exporte os segredos no processo. O Spring Boot não lê `.env.local` automaticamente.
 - **PostgreSQL.** O [Compose](compose.yaml) ativa `prod,openai` e publica a porta apenas na máquina local. Para um banco novo, configure os segredos em uma cópia local de `.env.example` chamada `.env`, execute `mvn package` e depois `docker compose up --build`.
 - **Migração.** Antes de conectar uma base existente, faça backup e ensaie a restauração e as migrações conforme o [guia de acesso](docs/ITEM1_ACCESS_CONTROL.md). O Flyway exige verificação explícita do esquema legado. Registros sem proprietário ficam preservados e fora das consultas da API.
 
@@ -91,14 +93,22 @@ Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para
 | GET | `/api/transactions` | autenticado: lista somente as próprias transações |
 | GET | `/api/transactions/summary` | autenticado: resume somente as próprias transações |
 | DELETE | `/api/transactions/{id}` | autenticado: remove somente uma transação própria |
-| GET | `/api/audits` | autenticado: lista as 100 interações próprias mais recentes |
+| GET | `/api/audits` | Metadados das 100 interações próprias mais recentes |
+| GET | `/api/me/export?page=0` | Exportação paginada dos dados da própria conta |
+| GET ou POST | `/api/me/erasure-requests` | Consulta ou abertura de pedido de eliminação |
+| DELETE | `/api/me/erasure-requests/{requestId}` | Retirada do próprio pedido pendente |
+| POST | `/api/admin/privacy/purge-audits` | Expurgo de metadados vencidos por administrador, desativado por padrão |
 | GET | `/actuator/health` e subcaminhos | probe público de disponibilidade |
 | GET | demais endpoints Actuator expostos | `ADMIN`: informações operacionais |
 
-O administrador gerencia credenciais. Consultas de transações, resumos e auditorias usam sempre o titular do token, inclusive quando ele é administrador. A revogação preserva os registros financeiros. A API bloqueia a revogação da própria conta e protege o último administrador ativo. O controle de acesso cobre parte das obrigações de privacidade. Retenção, exportação e eliminação integral por titular continuam pendentes.
+O administrador gerencia credenciais. Consultas de transações, resumos e auditorias usam sempre o titular do token, inclusive quando ele é administrador. A revogação preserva os registros financeiros. A API bloqueia a revogação da própria conta e protege o último administrador ativo. Pedidos de eliminação exigem análise do responsável. A aplicação preserva o histórico financeiro ao receber um pedido.
 
 ## Testes
 
-Execute `mvn verify` com Maven 3.9 e JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
+Execute `mvn verify` com Maven 3.10 e JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
 
 Para conferir a confirmação e os limites de criação pelo HTTP local, execute `mvn -Dtest=FinancialCommandRegressionTest test`.
+
+## Privacidade
+
+Antes de migrar uma instalação ou usar dados pessoais, consulte o [guia de privacidade, exportação, pedidos de eliminação e revisão do legado](docs/PRIVACIDADE.md).

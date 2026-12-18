@@ -7,7 +7,7 @@ flowchart TD
     Controllers --> Assistant[FinancialAssistant]
     Assistant --> Policy[AiCommandPolicy]
     Policy --> Demo[Interpretador local]
-    Policy --> OpenAI[Spring AI / OpenAI]
+    Policy -->|Escrita confirmada no perfil externo| OpenAI[Spring AI / OpenAI]
     OpenAI --> Tools[FinancialTools]
     Demo --> UseCases[Casos de uso]
     Tools --> UseCases
@@ -15,7 +15,7 @@ flowchart TD
     Port --> Jpa[Adapter Spring Data JPA]
     Jpa --> H2[(H2 dev/test)]
     Jpa --> Pg[(PostgreSQL prod)]
-    Assistant --> Audit[Auditoria por conta com mascaramento]
+    Assistant --> Audit[Metadados de auditoria por conta]
 ```
 
 ## Da mensagem ao lançamento
@@ -28,13 +28,17 @@ Para gravar, a instrução inteira precisa corresponder ao formato de confirmaç
 
 O formato básico é `CONFIRMAR despesa de R$ 89,90` ou `CONFIRMO receita de 1200`. O valor aceita `real` ou `reais` depois do número. A política admite complementos conhecidos como `com café`, `com mercado` e `com reembolso de gastos`. Para uma categoria personalizada, termine com `na categoria` e um identificador que começa por letra e pode conter letras, dígitos, hífens e sublinhados. Para descrições livres, use os campos separados em `POST /api/transactions`.
 
-O interpretador local usa diretamente o valor capturado pela política. A busca por números em texto livre só serve para validar prévias. Na integração externa, [FinancialTools](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/FinancialTools.java) confere a operação proposta com os dados autorizados pelo usuário. Uma ferramenta que receba `confirmed=true` ainda precisa apresentar o mesmo tipo e valor, ou o UUID exato para exclusão. A autorização é consumida na primeira tentativa permitida e vale apenas naquela requisição.
+Em ambos os perfis, [LocalFinancialQueries](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/LocalFinancialQueries.java) atende consultas e prévias por texto no servidor. A busca por números em texto livre só serve para validar prévias. Uma criação confirmada usa o valor e a categoria extraídos localmente e uma descrição padronizada.
 
-O domínio confere os limites de `NUMERIC(19, 2)` antes da persistência. O primeiro valor que arredondaria para 18 dígitos inteiros é `99999999999999999.995`. A descrição admite até 200 caracteres e a categoria até 80 depois da normalização. Uma violação devolve HTTP 400 sem enviar o conteúdo ao banco de transações. A auditoria de falhas do assistente guarda um motivo genérico para evitar a cópia de mensagens de exceção.
+No perfil `openai`, apenas uma confirmação válida permite chamar o chat com [FinancialTools](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/FinancialTools.java). As duas ferramentas disponíveis são de escrita. A criação exige `confirmed=true` e o mesmo tipo e valor. A exclusão exige `confirmed=true` e usa o UUID que o servidor extraiu da confirmação. O modelo não recebe nem escolhe esse UUID. A primeira tentativa autorizada consome a permissão daquela requisição.
+
+O retorno direto da ferramenta é uma frase fixa. A aplicação só informa sucesso após a conclusão da operação ou a recuperação de seu recibo. Se faltar essa evidência, uma resposta afirmativa do modelo resulta em HTTP 503. Consulte [quais dados chegam ao provedor](PRIVACIDADE.md#perfil-externo).
+
+O domínio confere os limites de `NUMERIC(19, 2)` antes da persistência. O primeiro valor que arredondaria para 18 dígitos inteiros é `99999999999999999.995`. A descrição admite até 200 caracteres e a categoria até 80 depois da normalização. Uma violação devolve HTTP 400 sem enviar o conteúdo ao banco de transações. A auditoria de falhas grava o estado `ERROR` sem a mensagem de exceção.
 
 ## Limites do controle
 
-- Duas requisições iguais podem gerar dois lançamentos. Para repetir uma chamada após uma falha de rede, consulte primeiro o extrato.
+- A [chave de idempotência](IDEMPOTENCY.md) protege o reenvio da mesma operação na mesma conta por 24 horas. Sem a chave ou após a expiração, consulte o extrato antes de tentar de novo.
 - O reconhecimento de intenções usa regras. As rotas HTTP diretas recebem os campos da operação e dispensam a interpretação de texto.
-- A auditoria mascara e-mails e sequências compatíveis com dados de pagamento. Outros trechos da mensagem podem continuar visíveis. O perfil externo também transmite conteúdo ao provedor.
+- A auditoria ativa guarda somente proprietário, identificador, canal, modo, estado e instante. O perfil externo transmite conteúdo ao provedor. Consulte o [guia de privacidade](PRIVACIDADE.md) antes de ativá-lo ou de migrar registros antigos.
 - O Flyway controla as migrações. O Hibernate verifica o esquema. O [procedimento para dados legados](ITEM1_ACCESS_CONTROL.md) mantém os registros sem proprietário fora do alcance da API.

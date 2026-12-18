@@ -220,8 +220,8 @@ class PrincipalSecurityHttpIntegrationTest {
         assertStatus(aliceAudits, 200);
         assertStatus(bobAudits, 200);
         assertStatus(adminAudits, 200);
-        assertThat(aliceAudits.body()).contains(aliceMarker).doesNotContain(bobMarker);
-        assertThat(bobAudits.body()).contains(bobMarker).doesNotContain(aliceMarker);
+        assertOwnMetadata(aliceAudits, alice, aliceMarker, bobMarker);
+        assertOwnMetadata(bobAudits, bob, aliceMarker, bobMarker);
         assertThat(array(adminAudits)).isEmpty();
 
         HttpResponse<String> aliceTransactions = request("GET", "/api/transactions", alice.token(), null);
@@ -235,6 +235,17 @@ class PrincipalSecurityHttpIntegrationTest {
                 "{\"message\":\"Liste minhas transações\"}");
         assertStatus(bobAssistant, 200);
         assertThat(bobAssistant.body()).doesNotContain(aliceMarker, "27.49");
+    }
+
+    @Test
+    void ordinalRolesCannotCreateAccounts() throws Exception {
+        for (String role : List.of("0", "1", "\"0\"", "\"1\"")) {
+            String username = "test-" + UUID.randomUUID();
+            assertStatus(request("POST", "/api/admin/principals", ADMIN_TOKEN,
+                    "{\"username\":\"" + username + "\",\"role\":" + role + "}"), 400);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM auth_principals WHERE username = ?",
+                    Integer.class, username)).isZero();
+        }
     }
 
     @Test
@@ -307,7 +318,7 @@ class PrincipalSecurityHttpIntegrationTest {
                 VALUES (?, 'INCOME', 9999.00, ?, 'LEGACY', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """, legacyId, marker);
         jdbc.update("""
-                INSERT INTO ai_interactions
+                INSERT INTO ai_interactions_legacy
                     (channel, mode, input_text, response_text, status, created_at)
                 VALUES ('TEXT', 'demo', ?, ?, 'SUCCESS', CURRENT_TIMESTAMP)
                 """, marker, marker);
@@ -326,8 +337,153 @@ class PrincipalSecurityHttpIntegrationTest {
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM financial_transactions WHERE id = ?",
                 Integer.class, legacyId)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_interactions WHERE input_text = ?",
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_interactions_legacy WHERE input_text = ?",
                 Integer.class, marker)).isEqualTo(1);
+    }
+
+    @Test
+    void exportIsPagedOwnerOnlyAndNeverReplaysSecretsOrLegacyContent() throws Exception {
+        Principal user = newPrincipal("USER");
+        Principal other = newPrincipal("USER");
+        Principal admin = newPrincipal("ADMIN");
+        String key = "export-" + UUID.randomUUID();
+        var saved = requestWithHeaders("POST", "/api/transactions", """
+                {"type":"INCOME","amount":20.10,"description":"titular","category":"TEST"}
+                """, Map.of("Authorization", "Bearer " + user.token(), "Idempotency-Key", key));
+        assertStatus(saved, 201);
+        String transaction = string(saved, "$.id");
+        String foreign = createTransaction(other.token(), "INCOME", "50.00", "foreign-record");
+        String legacy = "legacy-content-" + UUID.randomUUID();
+        UUID owner = UUID.fromString(user.id());
+        jdbc.update("""
+                INSERT INTO ai_interactions_legacy (owner_id, channel, mode, input_text, status, created_at)
+                VALUES (?, 'TEXT', 'demo', ?, 'SUCCESS', CURRENT_TIMESTAMP)
+                """, owner, legacy);
+        for (int i = 0; i < 101; i++) {
+            jdbc.update("""
+                    INSERT INTO ai_interactions (owner_id, channel, mode, status, created_at)
+                    VALUES (?, 'TEXT', 'demo', 'SUCCESS', CURRENT_TIMESTAMP)
+                    """, owner);
+        }
+        var hashes = jdbc.queryForMap("""
+                SELECT token_hash, key_hash, request_hash FROM auth_principals a
+                    JOIN financial_idempotency i ON i.owner_id = a.id WHERE a.id = ?
+                """, owner);
+        String path = "/api/me/export";
+        assertStatus(request("GET", path, null, null), 401);
+        assertStatus(request("GET", path + "?page=-1", user.token(), null), 400);
+        var first = request("GET", path + "?ownerId=" + other.id(), user.token(), null);
+        assertStatus(first, 200);
+        assertNoStore(first);
+        assertThat(first.headers().firstValue("Content-Disposition").orElse("")).contains("attachment");
+        assertThat(first.body()).contains(user.id(), transaction, user.username())
+                .doesNotContain(user.token(), key, foreign, other.username(), "foreign-record", legacy);
+        hashes.values().forEach(value -> assertThat(first.body()).doesNotContain(value.toString()));
+        assertThat(string(first, "$.transactions[0].amount")).isEqualTo("20.10");
+        assertThat(string(first, "$.operations[0].resourceId")).isEqualTo(transaction);
+        assertThat(number(first, "$.audits.length()").intValue()).isEqualTo(100);
+        assertThat((boolean) JsonPath.read(first.body(), "$.hasNext")).isTrue();
+        var second = request("GET", path + "?page=1", user.token(), null);
+        assertStatus(second, 200);
+        assertThat(number(second, "$.audits.length()").intValue()).isEqualTo(1);
+        assertThat(number(second, "$.audits[0].id").longValue())
+                .isGreaterThan(number(first, "$.audits[99].id").longValue());
+        assertThat((boolean) JsonPath.read(second.body(), "$.hasNext")).isFalse();
+        assertThat(second.body()).doesNotContain(transaction, foreign);
+        for (Principal outsider : List.of(admin, other)) {
+            var scoped = request("GET", path + "?ownerId=" + user.id(), outsider.token(), null);
+            assertStatus(scoped, 200);
+            assertThat(scoped.body()).doesNotContain(transaction, user.id(), legacy);
+            assertThat(number(scoped, "$.audits.length()").intValue()).isZero();
+            assertThat(number(scoped, "$.operations.length()").intValue()).isZero();
+        }
+    }
+
+    @Test
+    void erasureRequestsAreConfirmedIdempotentAndWithdrawableOnlyByTheirOwnerBeforeReview() throws Exception {
+        Principal user = newPrincipal("USER");
+        Principal admin = newPrincipal("ADMIN");
+        Principal other = newPrincipal("USER");
+        String transaction = createTransaction(user.token(), "EXPENSE", "15.45", "keep-until-review");
+        String path = "/api/me/erasure-requests";
+        String confirmation = "{\"confirmation\":\"REQUEST_ERASURE\"}";
+        assertStatus(request("GET", path, null, null), 401);
+        assertStatus(request("POST", path, null, confirmation), 401);
+        assertStatus(request("POST", path, user.token(), "{}"), 400);
+        for (String body : List.of("{\"confirmation\":\"NO\",\"confirmation\":\"REQUEST_ERASURE\"}",
+                "{\"confirmation\":\"REQUEST_ERASURE\",\"confirmation\":\"NO\"}")) {
+            assertStatus(request("POST", path, user.token(), body), 400);
+        }
+        assertStatus(request("POST", path, user.token(),
+                "{\"confirmation\":\"REQUEST_ERASURE\",\"ownerId\":\"" + other.id() + "\"}"), 400);
+        assertThat(array(request("GET", path, user.token(), null))).isEmpty();
+
+        var pending = request("POST", path, user.token(), confirmation);
+        assertStatus(pending, 202);
+        assertNoStore(pending);
+        String id = string(pending, "$.requestId");
+        assertThat(string(pending, "$.status")).isEqualTo("PENDING");
+        var retry = request("POST", path, user.token(), confirmation);
+        assertStatus(retry, 202);
+        assertThat(retry.body()).isEqualTo(pending.body());
+        assertThat(request("GET", "/api/me/export", user.token(), null).body()).contains(id, transaction);
+        for (Principal outsider : List.of(admin, other)) {
+            assertThat(array(request("GET", path + "?ownerId=" + user.id(), outsider.token(), null))).isEmpty();
+            assertStatus(request("DELETE", path + "/" + id, outsider.token(), null), 404);
+        }
+        assertStatus(request("DELETE", path + "/" + id, user.token(), null), 204);
+        assertThat(array(request("GET", path, user.token(), null))).isEmpty();
+        var next = request("POST", path, user.token(), confirmation);
+        String newId = string(next, "$.requestId");
+        assertThat(newId).isNotEqualTo(id);
+        jdbc.update("UPDATE privacy_erasure_requests SET status = 'IN_REVIEW' WHERE request_id = ?",
+                UUID.fromString(newId));
+        assertStatus(request("DELETE", path + "/" + newId, user.token(), null), 404);
+        var current = request("GET", path, user.token(), null);
+        assertStatus(current, 200);
+        assertNoStore(current);
+        assertThat(string(current, "$[0].status")).isEqualTo("IN_REVIEW");
+        assertThat(request("GET", "/api/transactions", user.token(), null).body()).contains(transaction);
+        assertStatus(request("POST", "/api/admin/principals/" + user.id() + "/revoke", ADMIN_TOKEN, null), 204);
+        assertStatus(request("GET", "/api/me/export", user.token(), null), 401);
+        assertStatus(request("GET", path, user.token(), null), 401);
+    }
+
+    @Test
+    void failureAuditAndServerCorrelationNeverEchoInputOrClientHeader() throws Exception {
+        Principal owner = newPrincipal("USER");
+        String marker = "private-" + UUID.randomUUID();
+        var response = requestWithHeaders("POST", "/api/assistant/text",
+                "{\"message\":\"Confirmar despesa de 12,34 ou 20\"}",
+                Map.of("Authorization", "Bearer " + owner.token(), "X-Request-ID", marker));
+        assertStatus(response, 400);
+        UUID generated = UUID.fromString(response.headers().firstValue("X-Request-ID").orElseThrow());
+        assertThat(generated.version()).isEqualTo(4);
+        var audit = request("GET", "/api/audits", owner.token(), null);
+        assertThat(array(audit)).hasSize(1);
+        assertThat(string(audit, "$[0].status")).isEqualTo("ERROR");
+        assertThat(audit.body()).doesNotContain(marker, "12,34", "input", "response", "error", "exception");
+    }
+
+    @Test
+    void retentionRequiresAdminConfirmationAndAnExplicitPolicy() throws Exception {
+        Principal owner = newPrincipal("USER");
+        String path = "/api/admin/privacy/purge-audits";
+        String confirmation = "{\"confirmation\":\"PURGE_EXPIRED_AUDITS\"}";
+        assertStatus(request("POST", path, null, confirmation), 401);
+        assertStatus(request("POST", path, owner.token(), confirmation), 403);
+        assertStatus(request("POST", path, ADMIN_TOKEN, "{}"), 400);
+        assertStatus(request("POST", path, ADMIN_TOKEN, confirmation), 409);
+    }
+
+    private void assertOwnMetadata(HttpResponse<String> response, Principal owner, String... markers) {
+        assertThat(array(response)).hasSize(1);
+        assertThat(number(response, "$[0].id").longValue()).isEqualTo(jdbc.queryForObject(
+                "SELECT id FROM ai_interactions WHERE owner_id = ?", Long.class, UUID.fromString(owner.id())));
+        assertThat(response.body()).doesNotContain(markers)
+                .doesNotContain("input", "response", "error", "ownerId", "transcript");
+        assertThat(string(response, "$[0].status")).isEqualTo("SUCCESS");
+        assertThat(string(response, "$[0].channel")).isEqualTo("TEXT");
     }
 
     private Principal newPrincipal(String role) throws Exception {

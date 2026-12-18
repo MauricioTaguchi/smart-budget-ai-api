@@ -60,12 +60,11 @@ class FinancialToolsOwnershipTest {
                 BigDecimal.TEN.negate(), 1));
         when(create.execute(eq(alice), any())).thenReturn(aliceTransaction);
 
-        Map<String, ToolCallback> bobCallbacks = callbacks(factory.forOwner(bob, AiCommandPolicy.Confirmation.NONE));
         long requestThreadId = Thread.currentThread().getId();
 
         for (boolean installForeignContext : List.of(false, true)) {
             Map<String, ToolCallback> aliceCallbacks = callbacks(factory.forOwner(
-                    alice, policy.confirmation("CONFIRMAR despesa de 10")));
+                    alice, policy.confirmation("CONFIRMAR despesa de 10 na categoria TEST")));
             Map<String, ToolCallback> deletionCallbacks = callbacks(factory.forOwner(
                     alice, policy.confirmation("CONFIRMAR excluir " + transactionId)));
             CompletableFuture.runAsync(() -> {
@@ -78,16 +77,14 @@ class FinancialToolsOwnershipTest {
                     } else {
                         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
                     }
-                    assertThat(aliceCallbacks.get("listFinancialTransactions").call("{}"))
-                            .contains("Only Alice");
-                    assertThat(aliceCallbacks.get("getFinancialSummary").call("{}"))
-                            .contains("totalExpense");
-                    aliceCallbacks.get("registerTransaction").call("""
-                            {"type":"EXPENSE","amount":10,"description":"Only Alice",\
-                            "category":"TEST","confirmed":true}
-                            """);
-                    deletionCallbacks.get("deleteFinancialTransaction").call(
-                            "{\"transactionId\":\"" + transactionId + "\",\"confirmed\":true}");
+                    assertThat(factory.localAnswer(alice, "Extrato", policy)).contains("Only Alice");
+                    assertThat(factory.localAnswer(alice, "Saldo", policy)).contains("despesas: R$ 10");
+                    assertThat(aliceCallbacks.get("registerTransaction").call("""
+                            {"type":"EXPENSE","amount":10,"confirmed":true}
+                            """)).contains("registrada").doesNotContain("Only Alice", "TEST", transactionId.toString());
+                    assertThat(deletionCallbacks.get("deleteFinancialTransaction").call("""
+                            {"confirmed":true}
+                            """)).contains("excluída").doesNotContain(transactionId.toString());
                 } finally {
                     SecurityContextHolder.clearContext();
                 }
@@ -99,7 +96,7 @@ class FinancialToolsOwnershipTest {
             try {
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(alice, null, List.of()));
-                assertThat(bobCallbacks.get("listFinancialTransactions").call("{}")).isEqualTo("[]");
+                assertThat(factory.localAnswer(bob, "Extrato", policy)).contains("Nenhuma transação");
             } finally {
                 SecurityContextHolder.clearContext();
             }
@@ -111,23 +108,22 @@ class FinancialToolsOwnershipTest {
         verify(create, times(2)).execute(eq(alice), argThat(command ->
                 command.type() == TransactionType.EXPENSE
                         && command.amount().compareTo(BigDecimal.TEN) == 0
-                        && command.description().equals("Only Alice")
+                        && command.description().equals("Despesa via assistente")
                         && command.category().equals("TEST")));
         verify(delete, times(2)).execute(alice, transactionId);
         verifyNoMoreInteractions(create, list, summary, delete);
     }
 
     @Test
-    void modelVisibleSchemasExposeBusinessParametersButNoPrincipalOrOwnerSelector() {
+    void modelHasNoReaderOrParametersForIdentityTransactionIdDescriptionOrCategory() {
         Map<String, ToolCallback> tools = callbacks(factory.forOwner(UUID.randomUUID(), AiCommandPolicy.Confirmation.NONE));
         Map<String, Set<String>> expectedParameters = Map.of(
-                "registerTransaction", Set.of("type", "amount", "description", "category", "confirmed"),
-                "getFinancialSummary", Set.of(),
-                "listFinancialTransactions", Set.of(),
-                "deleteFinancialTransaction", Set.of("transactionId", "confirmed"));
+                "registerTransaction", Set.of("type", "amount", "confirmed"),
+                "deleteFinancialTransaction", Set.of("confirmed"));
         assertThat(tools.keySet()).isEqualTo(expectedParameters.keySet());
 
         tools.forEach((name, callback) -> {
+            assertThat(callback.getToolMetadata().returnDirect()).isTrue();
             Map<String, Object> properties = JsonPath.read(callback.getToolDefinition().inputSchema(), "$.properties");
             assertThat(properties.keySet()).as("Model parameters for %s", name)
                     .isEqualTo(expectedParameters.get(name));

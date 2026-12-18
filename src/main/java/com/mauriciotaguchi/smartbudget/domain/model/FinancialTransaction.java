@@ -3,6 +3,7 @@ package com.mauriciotaguchi.smartbudget.domain.model;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
@@ -64,7 +65,8 @@ public final class FinancialTransaction {
             String description,
             String category
     ) {
-        LocalDateTime now = LocalDateTime.now();
+        // Match TIMESTAMP(6) so a replay returns the same creation timestamp.
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
         return new FinancialTransaction(
                 UUID.randomUUID(),
                 type,

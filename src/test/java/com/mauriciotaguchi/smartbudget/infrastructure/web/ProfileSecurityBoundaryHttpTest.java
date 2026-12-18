@@ -64,7 +64,7 @@ abstract class ProfileSecurityBoundaryHttpTest {
     @Test
     void profileCannotDisableIdentityChecksOrReachAiBeforeAuthentication() throws Exception {
         for (String path : List.of("/api/transactions", "/api/transactions/summary",
-                "/api/audits", "/api/admin/principals", "/actuator/info")) {
+                "/api/audits", "/api/me/export", "/api/me/erasure-requests", "/api/admin/principals", "/actuator/info")) {
             assertThat(send("GET", path, null, null).statusCode()).as(path).isEqualTo(401);
         }
         assertThat(send("POST", "/api/assistant/text", null,

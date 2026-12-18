@@ -61,7 +61,7 @@ class PostgresMigrationTest {
         flyway.migrate();
         flyway.validate();
 
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("2");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
         assertThat(count("SELECT COUNT(*) FROM auth_principals")).isZero();
         assertThat(count("SELECT COUNT(*) FROM auth_administration_lock WHERE id = 1")).isOne();
         assertThat(count("SELECT COUNT(*) FROM financial_transactions")).isZero();
@@ -99,19 +99,28 @@ class PostgresMigrationTest {
         Flyway restart = configuration().load();
         assertThat(restart.migrate().migrationsExecuted).isZero();
         restart.validate();
+        assertThat(count("SELECT COUNT(*) FROM ai_interactions")).isZero();
+        assertThat(count("SELECT COUNT(*) FROM privacy_erasure_requests")).isZero();
+        assertThatThrownBy(() -> execute("SELECT input_text FROM ai_interactions")).isInstanceOf(SQLException.class);
         assertThat(count("SELECT COUNT(*) FROM financial_transactions")).isOne();
-        assertThat(count("SELECT COUNT(*) FROM ai_interactions")).isOne();
+        assertThat(count("SELECT COUNT(*) FROM ai_interactions_legacy")).isOne();
         assertThat(count("SELECT COUNT(*) FROM financial_transactions WHERE owner_id IS NULL "
                 + "AND description = 'synthetic legacy record' AND transaction_amount = 12.34")).isOne();
-        assertThat(count("SELECT COUNT(*) FROM ai_interactions WHERE owner_id IS NULL "
+        assertThat(count("SELECT COUNT(*) FROM ai_interactions_legacy WHERE owner_id IS NULL "
                 + "AND input_text = 'synthetic legacy request'")).isOne();
         UUID unrelatedOwner = UUID.randomUUID();
         assertThat(count("SELECT COUNT(*) FROM financial_transactions WHERE owner_id = '" + unrelatedOwner + "'")).isZero();
-        assertThat(count("SELECT COUNT(*) FROM ai_interactions WHERE owner_id = '" + unrelatedOwner + "'")).isZero();
+        assertThat(count("SELECT COUNT(*) FROM ai_interactions_legacy WHERE owner_id = '" + unrelatedOwner + "'")).isZero();
         assertThatThrownBy(() -> execute("UPDATE financial_transactions SET owner_id = '" + unrelatedOwner + "'"))
                 .isInstanceOf(SQLException.class);
-        assertThatThrownBy(() -> execute("UPDATE ai_interactions SET owner_id = '" + unrelatedOwner + "'"))
+        assertThatThrownBy(() -> execute("UPDATE ai_interactions_legacy SET owner_id = '" + unrelatedOwner + "'"))
                 .isInstanceOf(SQLException.class);
+    }
+
+    @Test
+    void ownedV2HistoryStaysQuarantinedAndPurgeRespectsOpenRequests() {
+        configuration().target("2").load().migrate();
+        PrivacyMigrationChecks.verify(connection, () -> configuration().load().migrate());
     }
 
     private FluentConfiguration configuration() {

@@ -1,5 +1,6 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.ai;
 
+import com.mauriciotaguchi.smartbudget.application.dto.CreateTransactionCommand;
 import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +14,11 @@ import java.util.regex.Pattern;
 
 @Component
 public class AiCommandPolicy {
+
+    private static final Pattern CATEGORY_PATTERN = Pattern.compile(
+            "categoria\\h+([\\p{L}\\p{M}\\d_-]+)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
 
     private static final Pattern PREFIX = Pattern.compile("^(?:confirmar|confirmo)(?:\\h*:\\h*|\\h+)");
     // Optional details are bounded. Arbitrary trailing prose cannot authorize a write.
@@ -69,31 +75,65 @@ public class AiCommandPolicy {
         String instruction = normalized.substring(prefix.end());
         Matcher deletion = DELETION.matcher(instruction);
         if (deletion.matches()) {
-            return new Confirmation(null, null, UUID.fromString(deletion.group(1)));
+            return new Confirmation(null, null, null, UUID.fromString(deletion.group(1)));
         }
         Matcher registration = REGISTRATION.matcher(instruction);
         if (!registration.matches()) {
             return Confirmation.NONE;
         }
         return new Confirmation(TransactionType.from(registration.group("type")),
-                Reais.parse(registration.group("amount")), null);
+                Reais.parse(registration.group("amount")), extractCategory(message), null);
+    }
+
+    String extractCategory(String originalMessage) {
+        Matcher matcher = CATEGORY_PATTERN.matcher(originalMessage);
+        if (matcher.find()) {
+            return matcher.group(1);
+        }
+
+        String normalized = normalize(originalMessage);
+
+        if (containsAny(normalized, "mercado", "supermercado", "restaurante", "comida", "cafe")) {
+            return "ALIMENTACAO";
+        }
+        if (containsAny(normalized, "combustivel", "gasolina", "uber", "onibus", "metro")) {
+            return "TRANSPORTE";
+        }
+        if (containsAny(normalized, "salario", "trabalho", "freelance")) {
+            return "TRABALHO";
+        }
+        if (containsAny(normalized, "aluguel", "condominio", "energia", "agua", "internet")) {
+            return "MORADIA";
+        }
+
+        return "OUTROS";
+    }
+
+    static boolean containsAny(String text, String... terms) {
+        for (String term : terms) {
+            if (text.contains(term)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Captured per request, outside the model's tool arguments.
-    record Confirmation(TransactionType type, BigDecimal amount, UUID deletionId) {
-        static final Confirmation NONE = new Confirmation(null, null, null);
+    record Confirmation(TransactionType type, BigDecimal amount, String category, UUID deletionId) {
+        static final Confirmation NONE = new Confirmation(null, null, null, null);
 
         boolean allowsRegistration(TransactionType requestedType, BigDecimal requestedAmount) {
             return type != null && type == requestedType && requestedAmount != null
                     && amount.compareTo(requestedAmount) == 0;
         }
 
-        boolean allowsDeletion(UUID requestedId) {
-            return deletionId != null && deletionId.equals(requestedId);
+        CreateTransactionCommand registration() {
+            String description = type == TransactionType.INCOME ? "Receita via assistente" : "Despesa via assistente";
+            return new CreateTransactionCommand(type, amount, description, category);
         }
     }
 
-    private String normalize(String value) {
+    static String normalize(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "")
                 .toLowerCase(Locale.ROOT);

@@ -40,7 +40,7 @@ class FinancialToolsTest {
     void ambiguousTextCannotAuthorizeAToolEvenIfTheModelConfirms(String message) {
         FinancialTools tools = forMessage(message);
         assertThatThrownBy(() -> tools.registerTransaction(
-                "EXPENSE", new BigDecimal("2.00"), "Café", "ALIMENTACAO", true
+                "EXPENSE", new BigDecimal("2.00"), true
         )).hasMessageContaining("confirmação explícita");
         verifyNoInteractions(create, delete);
     }
@@ -49,11 +49,11 @@ class FinancialToolsTest {
     void refusesMutationWithoutConfirmation() {
         FinancialTools tools = forMessage("Confirmar despesa de 10");
         assertThatThrownBy(() -> tools.registerTransaction(
-                "EXPENSE", BigDecimal.TEN, "Café", "ALIMENTACAO", false
+                "EXPENSE", BigDecimal.TEN, false
         )).hasMessageContaining("confirmação explícita");
 
         assertThatThrownBy(() -> forMessage("Confirmar excluir " + transaction)
-                .deleteFinancialTransaction(transaction.toString(), false))
+                .deleteFinancialTransaction(false))
                 .hasMessageContaining("confirmação explícita");
 
         verifyNoInteractions(create, delete);
@@ -63,9 +63,9 @@ class FinancialToolsTest {
     void modelCannotAuthorizeAWritingToolOnItsOwn() {
         FinancialTools tools = forMessage("Não confirmar despesa de 10");
         assertThatThrownBy(() -> tools.registerTransaction(
-                "EXPENSE", BigDecimal.TEN, "Café", "ALIMENTACAO", true
+                "EXPENSE", BigDecimal.TEN, true
         )).hasMessageContaining("confirmação explícita");
-        assertThatThrownBy(() -> tools.deleteFinancialTransaction(transaction.toString(), true))
+        assertThatThrownBy(() -> tools.deleteFinancialTransaction(true))
                 .hasMessageContaining("confirmação explícita");
         verifyNoInteractions(create, delete);
     }
@@ -74,12 +74,12 @@ class FinancialToolsTest {
     void creationCannotChangeTheConfirmedTypeAmountOrAction() {
         FinancialTools tools = forMessage("Confirmar despesa de 10");
         assertThatThrownBy(() -> tools.registerTransaction(
-                "INCOME", BigDecimal.TEN, "Café", "ALIMENTACAO", true
+                "INCOME", BigDecimal.TEN, true
         )).hasMessageContaining("confirmação explícita");
         assertThatThrownBy(() -> tools.registerTransaction(
-                "EXPENSE", BigDecimal.ONE, "Café", "ALIMENTACAO", true
+                "EXPENSE", BigDecimal.ONE, true
         )).hasMessageContaining("confirmação explícita");
-        assertThatThrownBy(() -> tools.deleteFinancialTransaction(transaction.toString(), true))
+        assertThatThrownBy(() -> tools.deleteFinancialTransaction(true))
                 .hasMessageContaining("confirmação explícita");
         verifyNoInteractions(create, delete);
     }
@@ -87,11 +87,11 @@ class FinancialToolsTest {
     @Test
     void deletionMustReferToTheExactConfirmedTransaction() {
         FinancialTools tools = forMessage("Confirmar excluir " + transaction);
-        assertThatThrownBy(() -> tools.deleteFinancialTransaction(UUID.randomUUID().toString(), true))
+        assertThatThrownBy(() -> tools.registerTransaction("EXPENSE", BigDecimal.TEN, true))
                 .hasMessageContaining("confirmação explícita");
-        verifyNoInteractions(delete);
-        tools.deleteFinancialTransaction(transaction.toString(), true);
-        assertThatThrownBy(() -> tools.deleteFinancialTransaction(transaction.toString(), true))
+        verifyNoInteractions(create, delete);
+        tools.deleteFinancialTransaction(true);
+        assertThatThrownBy(() -> tools.deleteFinancialTransaction(true))
                 .hasMessageContaining("já foi usado");
         verify(delete).execute(owner, transaction);
     }

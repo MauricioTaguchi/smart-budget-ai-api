@@ -4,6 +4,7 @@ import com.mauriciotaguchi.smartbudget.application.usecase.CreateTransactionUseC
 import com.mauriciotaguchi.smartbudget.application.usecase.DeleteTransactionUseCase;
 import com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase;
 import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCase;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialWrite;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
@@ -11,19 +12,25 @@ import java.util.UUID;
 @Component
 public class FinancialToolsFactory {
     private final CreateTransactionUseCase create;
-    private final ListTransactionsUseCase list;
-    private final GetFinancialSummaryUseCase summary;
+    private final LocalFinancialQueries queries;
     private final DeleteTransactionUseCase delete;
 
     public FinancialToolsFactory(CreateTransactionUseCase create, ListTransactionsUseCase list,
                                  GetFinancialSummaryUseCase summary, DeleteTransactionUseCase delete) {
         this.create = create;
-        this.list = list;
-        this.summary = summary;
+        this.queries = new LocalFinancialQueries(list, summary);
         this.delete = delete;
     }
 
+    String localAnswer(UUID trustedOwnerId, String message, AiCommandPolicy policy) {
+        return queries.answer(trustedOwnerId, message, policy);
+    }
+
     public FinancialTools forOwner(UUID trustedOwnerId, AiCommandPolicy.Confirmation confirmation) {
-        return new FinancialTools(trustedOwnerId, confirmation, create, list, summary, delete);
+        return forOwner(trustedOwnerId, confirmation, FinancialWrite.UNKEYED);
+    }
+
+    public FinancialTools forOwner(UUID trustedOwnerId, AiCommandPolicy.Confirmation confirmation, FinancialWrite write) {
+        return new FinancialTools(trustedOwnerId, confirmation, create, delete, write);
     }
 }

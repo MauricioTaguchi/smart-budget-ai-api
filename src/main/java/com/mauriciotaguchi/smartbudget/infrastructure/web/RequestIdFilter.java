@@ -22,10 +22,8 @@ public class RequestIdFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String requestId = request.getHeader(HEADER);
-        if (requestId == null || requestId.isBlank() || requestId.length() > 100) {
-            requestId = UUID.randomUUID().toString();
-        }
+        // A caller-provided header may contain credentials or personal data.
+        String requestId = UUID.randomUUID().toString();
         response.setHeader(HEADER, requestId);
         MDC.put("requestId", requestId);
         try {

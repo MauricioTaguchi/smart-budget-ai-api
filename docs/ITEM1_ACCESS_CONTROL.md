@@ -39,6 +39,8 @@ Acesso remoto depende de um proxy reverso HTTPS configurado deliberadamente. Sob
 | Excluir transação por UUID | Negado | Somente própria | Somente própria |
 | Assistente texto/voz e ferramentas | Negado | Próprio escopo | Próprio escopo |
 | Listar auditorias do assistente | Negado | Somente próprias | Somente próprias |
+| Exportar dados e acompanhar pedidos de eliminação | Negado | Próprio escopo | Próprio escopo |
+| Expurgar metadados vencidos | Negado | Negado | Exige política e confirmação |
 | Listar/criar principais | Negado | Negado | Permitido |
 | Rotacionar/revogar credencial | Negado | Negado | Permitido, com proteção administrativa |
 | Ler registros legados sem proprietário | Negado | Negado | Negado |
@@ -51,7 +53,7 @@ A console H2 fica desabilitada. Caminhos fora de `/api/**` e dos endpoints Actua
 
 ## Migração sem atribuir titular por inferência
 
-O Flyway executa as migrações versionadas de `src/main/resources/db/migration`. A versão 1 representa o esquema legado; a versão 2 acrescenta identidade e vínculos de proprietário. Hibernate valida o resultado, sem atualizar tabelas automaticamente. `baselineOnMigrate` permanece desabilitado.
+O Flyway executa as migrações versionadas de `src/main/resources/db/migration`. A versão 1 representa o esquema legado. A versão 2 acrescenta identidade e vínculos de proprietário, a 3 registra a idempotência e a 4 separa o acervo antigo de auditoria e cria os pedidos de eliminação. Hibernate valida o resultado, sem atualizar tabelas automaticamente. `baselineOnMigrate` permanece desabilitado.
 
 ### Banco vazio
 
@@ -86,7 +88,7 @@ try {
 }
 ```
 
-5. Inicie a nova versão contra a cópia. O Flyway aplica V2 e Hibernate valida. Confirme as contagens, as restrições e o resultado dos testes de acesso. As linhas preexistentes continuam com `owner_id = NULL`, preservadas no banco e invisíveis a todas as APIs, inclusive para administradores.
+5. Inicie a nova versão contra a cópia. O Flyway aplica V2 a V4 e o Hibernate valida. Confira também [o tratamento do legado de auditoria](PRIVACIDADE.md#atualização-e-legado). Confirme as contagens, as restrições e o resultado dos testes de acesso. As linhas preexistentes continuam com `owner_id = NULL`, preservadas no banco e invisíveis a todas as APIs, inclusive para administradores.
 6. Somente depois de ensaiar a migração e a restauração, planeje uma janela operacional para repetir o procedimento aprovado no banco real. Esta entrega não executa essa janela.
 
 ### Legado em quarentena
@@ -110,4 +112,4 @@ A versão anterior não aplica isolamento de proprietários; não a recoloque em
 
 ## Pendências fora desta etapa
 
-Continuam sem implementação nesta etapa: tela administrativa, finalidade e ciência versionada, canal/política de privacidade, exportação por titular, exclusão/anonimização integral, retenção legal, minimização de logs e conteúdo de auditoria. A integração com o provedor externo e o conteúdo enviado a ele permanecem no escopo da auditoria anterior. Revogar credencial não é atender a um pedido de eliminação.
+Consulte o [guia de privacidade](PRIVACIDADE.md) sobre exportação, pedidos de eliminação, limites de retenção e revisão manual. Revogar a credencial bloqueia acesso futuro e preserva o histórico.
