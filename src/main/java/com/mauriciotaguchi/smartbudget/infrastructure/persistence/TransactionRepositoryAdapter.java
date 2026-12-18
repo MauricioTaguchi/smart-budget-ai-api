@@ -1,11 +1,14 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.persistence;
 
 import com.mauriciotaguchi.smartbudget.domain.model.FinancialTransaction;
+import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
 import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
 import com.mauriciotaguchi.smartbudget.domain.repository.TransactionTotal;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,6 +32,21 @@ public class TransactionRepositoryAdapter implements TransactionRepository {
         java.util.Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
         var slice = repository.findByOwnerIdOrderByOccurredAtDescIdDesc(ownerId, PageRequest.of(page, size));
         return new StatementPage(slice.stream().map(TransactionJpaEntity::toDomain).toList(), slice.hasNext());
+    }
+
+    @Override
+    public StatementPage findExpensePageByOwnerId(UUID ownerId, int page, int size) {
+        java.util.Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
+        var slice = repository.findByOwnerIdAndTypeOrderByOccurredAtDescIdDesc(
+                ownerId, TransactionType.EXPENSE, PageRequest.of(page, size));
+        return new StatementPage(slice.stream().map(TransactionJpaEntity::toDomain).toList(), slice.hasNext());
+    }
+
+    @Override
+    public BigDecimal sumExpensesByOwnerId(UUID ownerId, LocalDateTime startInclusive, LocalDateTime endExclusive) {
+        java.util.Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
+        return repository.sumByOwnerAndPeriod(ownerId, TransactionType.EXPENSE, startInclusive, endExclusive)
+                .orElse(BigDecimal.ZERO);
     }
 
     @Override

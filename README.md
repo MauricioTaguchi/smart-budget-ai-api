@@ -97,6 +97,12 @@ Para obter o saldo completo, use `GET /api/transactions/summary`. O banco calcul
 - **PostgreSQL.** O [Compose](compose.yaml) ativa `prod,openai` e publica a porta apenas na máquina local. Para um banco novo, configure os segredos em uma cópia local de `.env.example` chamada `.env`, execute `mvn package` e depois `docker compose up --build`.
 - **Migração.** Antes de conectar uma base existente, faça backup e ensaie a restauração e as migrações conforme o [guia de acesso](docs/ITEM1_ACCESS_CONTROL.md). O Flyway exige verificação explícita do esquema legado. Registros sem proprietário ficam preservados e fora das consultas da API.
 
+## Consultas e operação
+
+“Últimos gastos” lista somente despesas, com até 50 itens por página. “Quanto gastei ontem?” soma as despesas do dia anterior em UTC. Veja [períodos aceitos e paginação](docs/CONSULTAS.md).
+
+O perfil `prod` exige PostgreSQL com endereço e credenciais explícitos. Consulte o [ensaio de recuperação](docs/RECUPERACAO.md), as [métricas e cotas por conta](docs/OPERACAO.md) e o [contrato OpenAPI com Swagger UI local](docs/api/README.md).
+
 ## Rotas
 
 | Método | Endpoint | Acesso e função |
@@ -113,11 +119,17 @@ Para obter o saldo completo, use `GET /api/transactions/summary`. O banco calcul
 | GET | `/api/transactions/summary` | autenticado: resume somente as próprias transações |
 | DELETE | `/api/transactions/{id}` | autenticado: remove somente uma transação própria |
 | GET | `/api/audits` | Metadados das 100 interações próprias mais recentes |
-| GET | `/api/me/export?page=0` | Exportação paginada dos dados da própria conta |
+| GET | `/api/me/export/full` | Exportação completa em uma única leitura consistente |
+| GET | `/api/me/export?page=0` | Exportação paginada. Guarde `X-Export-Snapshot` e envie o cabeçalho nas páginas seguintes |
+| GET | `/api/me/erasure-requests/history` | Histórico de pedidos da própria conta |
+| GET | `/api/admin/privacy/erasure-requests` | Fila de revisão administrativa |
+| GET | `/api/admin/privacy/erasure-requests/{requestId}/history` | Histórico para revisão administrativa |
+| POST | `/api/admin/privacy/erasure-requests/{requestId}/claim` | Assumir a revisão de um pedido |
+| POST | `/api/admin/privacy/erasure-requests/{requestId}/decision` | Registrar decisão e motivo |
 | GET ou POST | `/api/me/erasure-requests` | Consulta ou abertura de pedido de eliminação |
 | DELETE | `/api/me/erasure-requests/{requestId}` | Retirada do próprio pedido pendente |
 | POST | `/api/admin/privacy/purge-audits` | Expurgo de metadados vencidos por administrador, desativado por padrão |
-| GET | `/actuator/health` e subcaminhos | probe público de disponibilidade |
+| GET | `/actuator/health`, `/actuator/health/liveness` e `/actuator/health/readiness` | Sondas públicas de disponibilidade |
 | GET | demais endpoints Actuator expostos | `ADMIN`: informações operacionais |
 
 O administrador gerencia credenciais. Consultas de transações, resumos e auditorias usam sempre o titular do token, inclusive quando ele é administrador. A revogação preserva os registros financeiros. A API bloqueia a revogação da própria conta e protege o último administrador ativo. Pedidos de eliminação exigem análise do responsável. A aplicação preserva o histórico financeiro ao receber um pedido.

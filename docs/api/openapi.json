@@ -1,0 +1,1858 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Smart Budget",
+    "version": "1.0.0",
+    "description": "Registre receitas e despesas e confira o saldo de todas as páginas. O texto admite confirmações explícitas. A voz serve para consulta e prévia.\n\n**Autenticação.** Envie uma única credencial individual em `Authorization: Bearer <token>`. Apenas as três sondas de saúde são públicas. O perfil ADMIN administra contas e pedidos, mas consulta apenas o próprio extrato. Use HTTPS fora da máquina local.\n\n**Limites padrão.** Até 300 chamadas de negócio por conta e por instância em janelas de 60 segundos. Dentro dessa cota, as rotas do assistente compartilham o limite de 30 chamadas e as duas rotas de voz compartilham o de 10. Em HTTP 429, aguarde os segundos de `Retry-After`. As rotas de monitoramento ficam fora da cota.\n\n**Exemplos fictícios.** O visualizador local permite apenas leitura. Não compartilhe credenciais, áudios nem arquivos exportados. Para suporte, informe apenas o identificador `X-Request-ID` gerado pelo servidor."
+  },
+  "servers": [{"url": "http://127.0.0.1:8080", "description": "Aplicação local na porta padrão"}],
+  "tags": [
+    {"name": "Lançamentos", "description": "Operações sobre o extrato da conta autenticada."},
+    {
+      "name": "Assistente e auditoria",
+      "description": "Texto, áudio e metadados da própria conta. A prévia nunca confirma uma transação."
+    },
+    {
+      "name": "Minha privacidade",
+      "description": "Dados da conta e acompanhamento dos pedidos de eliminação."
+    },
+    {
+      "name": "Revisão de privacidade",
+      "description": "Exige ADMIN. A revisão não elimina automaticamente os dados."
+    },
+    {
+      "name": "Contas e credenciais",
+      "description": "Exige ADMIN. Guarde a credencial no momento da emissão."
+    },
+    {
+      "name": "Monitoramento",
+      "description": "Saúde pública sem detalhes. Informações e métricas exigem ADMIN."
+    }
+  ],
+  "security": [{"Bearer": []}],
+  "paths": {
+    "/api/transactions": {
+      "post": {
+        "tags": ["Lançamentos"],
+        "operationId": "createTransaction",
+        "summary": "Registrar receita ou despesa",
+        "description": "Uma repetição com a mesma chave e conteúdo durante 24 horas devolve o UUID e a data originais com 201. O servidor compara o tipo normalizado, o valor antes do arredondamento, a descrição e a categoria. Uma chave com outro conteúdo resulta em 409.",
+        "parameters": [{"$ref": "#/components/parameters/Key"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewTransaction"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Lançamento registrado ou recuperado do recibo.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Transaction"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "410": {"$ref": "#/components/responses/Gone"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      },
+      "get": {
+        "tags": ["Lançamentos"],
+        "operationId": "listTransactions",
+        "summary": "Consultar o extrato",
+        "description": "Os lançamentos mais recentes aparecem primeiro. A lista começa na página zero. Avance enquanto X-Has-Next for true. Os parâmetros aceitam inteiros decimais não negativos, sem repetição.",
+        "parameters": [{"$ref": "#/components/parameters/Page"}, {"$ref": "#/components/parameters/Size"}],
+        "responses": {
+          "200": {
+            "description": "Lista da página solicitada, possivelmente vazia.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "X-Page": {
+                "description": "Página atual a partir de zero.",
+                "schema": {"type": "integer", "format": "int64", "example": 0}
+              },
+              "X-Page-Size": {
+                "description": "Tamanho solicitado.",
+                "schema": {"type": "integer", "format": "int64", "example": 50}
+              },
+              "X-Has-Next": {"description": "Indica se há outra página.", "schema": {"type": "boolean", "example": false}}
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Transaction"}}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/transactions/summary": {
+      "get": {
+        "tags": ["Lançamentos"],
+        "operationId": "getBalance",
+        "summary": "Conferir o saldo total",
+        "description": "Soma receitas e despesas de todas as páginas do extrato. O saldo é a diferença entre as duas somas.",
+        "responses": {
+          "200": {
+            "description": "Totais em reais e quantidade de lançamentos.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Balance"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/transactions/{id}": {
+      "delete": {
+        "tags": ["Lançamentos"],
+        "operationId": "deleteTransaction",
+        "summary": "Excluir um lançamento",
+        "description": "Confirme a conta e o UUID antes de excluir. Repetir a mesma exclusão com a mesma chave válida retorna 204. Sem recibo prévio, um identificador ausente ou alheio retorna 404.",
+        "parameters": [{"$ref": "#/components/parameters/TransactionId"}, {"$ref": "#/components/parameters/Key"}],
+        "responses": {
+          "204": {
+            "description": "Exclusão concluída, sem corpo.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/assistant/text": {
+      "post": {
+        "tags": ["Assistente e auditoria"],
+        "operationId": "askByText",
+        "summary": "Consultar ou confirmar por texto",
+        "description": "Uma consulta ou prévia não grava no extrato. Confirme apenas após revisar os dados. Use uma nova chave para confirmar e preserve o texto exato se precisar repetir. O perfil demo funciona localmente. O perfil openai pode encaminhar a operação confirmada ao provedor. Em falha, confira o extrato antes de reenviar.",
+        "parameters": [{"$ref": "#/components/parameters/Key"}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/Command"},
+              "examples": {
+                "preview": {"summary": "Prévia sem gravação", "value": {"message": "Despesa de 89,90 com mercado"}},
+                "summary": {"summary": "Consulta de saldo", "value": {"message": "Qual é meu saldo?"}},
+                "create": {
+                  "summary": "Confirmação que cria um lançamento",
+                  "value": {"message": "Confirmar despesa de 89,90 na categoria MERCADO"}
+                },
+                "delete": {
+                  "summary": "Confirmação que exclui um lançamento",
+                  "value": {"message": "Confirmar excluir c779d7d7-5a96-4754-b9c4-1de70cb74b4e"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resposta textual no modo ativo.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Answer"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "410": {"$ref": "#/components/responses/Gone"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/assistant/voice/preview": {
+      "post": {
+        "tags": ["Assistente e auditoria"],
+        "operationId": "previewAudio",
+        "summary": "Revisar uma sugestão de voz",
+        "description": "O perfil openai envia áudio ao provedor de transcrição. Não inclua dados pessoais. O perfil local responde 503. Use o campo multipart audio. CREATE e DELETE representam sugestões. NONE indica ausência de ação. PREVIOUS indica recibo anterior. A confirmação exige uma chamada separada de texto.",
+        "parameters": [{"$ref": "#/components/parameters/VoiceKey"}],
+        "requestBody": {
+          "required": true,
+          "content": {"multipart/form-data": {"schema": {"$ref": "#/components/schemas/Audio"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Prévia sem síntese nem alteração financeira.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "X-Assistant-Mode": {
+                "description": "Perfil de voz ativo.",
+                "schema": {"type": "string", "example": "openai", "enum": ["openai"]}
+              },
+              "X-Assistant-Read-Only": {
+                "description": "A voz não altera lançamentos.",
+                "schema": {"type": "string", "example": "true", "enum": ["true"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VoicePreview"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/assistant/voice": {
+      "post": {
+        "tags": ["Assistente e auditoria"],
+        "operationId": "getAudio",
+        "summary": "Obter a resposta em MP3",
+        "description": "O perfil openai envia áudio ao provedor de transcrição. Não inclua dados pessoais. O perfil local responde 503. Use o campo multipart audio. O serviço sintetiza a orientação em áudio. Para receber a sugestão estruturada, use a rota de prévia.",
+        "parameters": [{"$ref": "#/components/parameters/VoiceKey"}],
+        "requestBody": {
+          "required": true,
+          "content": {"multipart/form-data": {"schema": {"$ref": "#/components/schemas/Audio"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Arquivo MP3 de orientação, sem alterar o extrato.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "X-Assistant-Mode": {
+                "description": "Perfil de voz ativo.",
+                "schema": {"type": "string", "example": "openai", "enum": ["openai"]}
+              },
+              "X-Assistant-Read-Only": {
+                "description": "A voz não altera lançamentos.",
+                "schema": {"type": "string", "example": "true", "enum": ["true"]}
+              },
+              "Content-Disposition": {
+                "description": "Anexo de áudio.",
+                "schema": {"type": "string", "example": "attachment; filename=\"resposta.mp3\""}
+              }
+            },
+            "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/audits": {
+      "get": {
+        "tags": ["Assistente e auditoria"],
+        "operationId": "listAudits",
+        "summary": "Consultar interações recentes",
+        "description": "Retorna até 100 registros da própria conta, do mais recente ao mais antigo. A resposta inclui os metadados, sem texto nem áudio.",
+        "responses": {
+          "200": {
+            "description": "Metadados das interações.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Audit"}, "maxItems": 100}
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/me/export": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "exportPage",
+        "summary": "Baixar uma página dos dados",
+        "description": "Comece em page=0. Enquanto hasNext for true, incremente page e envie o X-Export-Snapshot da primeira página. Se os dados mudarem, o servidor retorna 409. Recomece sem combinar versões diferentes. Para uma cópia integral, prefira /api/me/export/full.",
+        "parameters": [{"$ref": "#/components/parameters/Page"}, {"$ref": "#/components/parameters/Snapshot"}],
+        "responses": {
+          "200": {
+            "description": "Anexo JSON da conta e das coleções paginadas.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "Content-Disposition": {
+                "description": "Anexo JSON para armazenamento protegido.",
+                "schema": {"type": "string", "example": "attachment; filename=\"smart-budget-0.json\""}
+              },
+              "X-Export-Snapshot": {
+                "description": "Identificador do conteúdo para as próximas páginas.",
+                "schema": {
+                  "type": "string",
+                  "example": "abababababababababababababababababababababababababababababababab",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExportPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "428": {"$ref": "#/components/responses/Precondition"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/me/export/full": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "exportAll",
+        "summary": "Baixar os dados em um único arquivo",
+        "description": "A resposta é transmitida em partes em uma única requisição. Antes de guardar o arquivo, verifique que o JSON está íntegro e que complete é true. Descarte o arquivo se o download for interrompido.",
+        "responses": {
+          "200": {
+            "description": "Arquivo JSON completo da própria conta.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "Content-Disposition": {
+                "description": "Anexo JSON para armazenamento protegido.",
+                "schema": {"type": "string", "example": "attachment; filename=smart-budget.json"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FullExport"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/me/erasure-requests": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "listRequests",
+        "summary": "Consultar meu pedido em aberto",
+        "description": "Veja a solicitação atual. Para os pedidos encerrados consulte o histórico.",
+        "responses": {
+          "200": {
+            "description": "Lista de pedidos em aberto da conta.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      },
+      "post": {
+        "tags": ["Minha privacidade"],
+        "operationId": "requestErasure",
+        "summary": "Pedir revisão para eliminação",
+        "description": "Envie a confirmação REQUEST_ERASURE. Se já houver um pedido aberto, o servidor devolve o protocolo atual. Nenhum registro financeiro é eliminado automaticamente.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Confirmation"}}}
+        },
+        "responses": {
+          "202": {
+            "description": "Protocolo criado ou já existente.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ticket"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/me/erasure-requests/{requestId}": {
+      "delete": {
+        "tags": ["Minha privacidade"],
+        "operationId": "withdrawRequest",
+        "summary": "Retirar meu pedido pendente",
+        "description": "Só é possível retirar um pedido da própria conta enquanto estiver PENDING. A retirada permanece no histórico.",
+        "parameters": [{"$ref": "#/components/parameters/TicketId"}],
+        "responses": {
+          "204": {
+            "description": "Pedido retirado, sem corpo.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/me/erasure-requests/history": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "myReviewHistory",
+        "summary": "Consultar meu histórico",
+        "description": "Consulte até 100 eventos da própria conta por página, sem identificadores dos responsáveis. Avance enquanto hasNext for true.",
+        "parameters": [{"$ref": "#/components/parameters/Page"}],
+        "responses": {
+          "200": {
+            "description": "Histórico de solicitações e decisões.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HolderEventPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/privacy/erasure-requests": {
+      "get": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "reviewQueue",
+        "summary": "Consultar a fila de revisão",
+        "description": "Pedidos em aberto por data e identificador, até 100 por página. Use a versão atual do item ao assumir a revisão.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/Page"}],
+        "responses": {
+          "200": {
+            "description": "Fila de protocolos em aberto.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReviewItemPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/privacy/erasure-requests/{requestId}/history": {
+      "get": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "adminReviewHistory",
+        "summary": "Ver o histórico administrativo",
+        "description": "Inclui titular e responsável por evento, em ordem de versão. Até 100 eventos por página. A primeira página de um protocolo inexistente resulta em 404.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/TicketId"}, {"$ref": "#/components/parameters/Page"}],
+        "responses": {
+          "200": {
+            "description": "Histórico do protocolo.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReviewEventPage"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/privacy/erasure-requests/{requestId}/claim": {
+      "post": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "claimRequest",
+        "summary": "Assumir uma revisão",
+        "description": "Exige ADMIN diferente do titular, confirmação CLAIM_REVIEW e versão atual. O pedido passa a IN_REVIEW. Se o revisor anterior perder o acesso administrativo, outro administrador pode assumir.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/TicketId"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Claim"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido com responsável definido e versão incrementada.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReviewItem"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/privacy/erasure-requests/{requestId}/decision": {
+      "post": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "recordDecision",
+        "summary": "Encerrar a revisão",
+        "description": "Somente o responsável pode registrar a decisão com a versão atual. Para APPROVED, use NO_RETENTION_REQUIRED. Para DENIED, use LEGAL_OBLIGATION, ACTIVE_DISPUTE ou IDENTITY_NOT_VERIFIED. A decisão encerra o protocolo sem apagar automaticamente os dados.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/TicketId"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Decision"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Evento da decisão registrada.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/ReviewEvent"},
+                "example": {
+                  "requestId": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e",
+                  "ownerId": "95f1c9db-b571-4797-8826-5b0f6636fe30",
+                  "actorId": "6b74acdb-27f8-4422-aed7-33c372cae982",
+                  "status": "APPROVED",
+                  "reasonCode": "NO_RETENTION_REQUIRED",
+                  "recordedAt": "2026-04-03T14:30:00Z",
+                  "version": 2
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/privacy/purge-audits": {
+      "post": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "purgeAudits",
+        "summary": "Excluir um lote de auditorias vencidas",
+        "description": "Ação irreversível. Exige ADMIN, política de retenção ativa e confirmação PURGE_EXPIRED_AUDITS. Remove até 500 auditorias elegíveis por chamada. Com a política desabilitada retorna 409.",
+        "x-required-role": "ADMIN",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Purge"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Quantidade efetivamente removida.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["deleted"],
+                  "properties": {
+                    "deleted": {"type": "integer", "format": "int64", "example": 12, "minimum": 0, "maximum": 500}
+                  }
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/principals": {
+      "get": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "listAccounts",
+        "summary": "Consultar as contas",
+        "description": "Consulte identificadores, papéis, datas de criação e estado das contas sem recuperar credenciais.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Contas cadastradas.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Account"}}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      },
+      "post": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "createAccount",
+        "summary": "Criar uma conta",
+        "description": "Escolha um identificador único, sem dados pessoais, e o menor privilégio necessário. Guarde o token de forma protegida assim que receber a resposta. Um identificador já cadastrado retorna 409.",
+        "x-required-role": "ADMIN",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewAccount"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Conta criada. A credencial só é exibida nesta resposta.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Credential"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/principals/{id}/rotate-token": {
+      "post": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "rotateCredential",
+        "summary": "Substituir a credencial",
+        "description": "Invalida o token anterior e reativa a conta se estiver revogada. Entregue o novo valor por um canal protegido.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/AccountId"}],
+        "responses": {
+          "200": {
+            "description": "Nova credencial, exibida uma única vez.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Credential"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/api/admin/principals/{id}/revoke": {
+      "post": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "revokeCredential",
+        "summary": "Revogar o acesso",
+        "description": "Desativa a credencial da conta. O servidor recusa a revogação do próprio administrador e do último administrador ativo.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/AccountId"}],
+        "responses": {
+          "204": {
+            "description": "Acesso revogado, sem corpo.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              },
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/actuator/health": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "health",
+        "summary": "Verificar a saúde geral",
+        "description": "Estado agregado do serviço. Consulta pública sem detalhes internos. Não envie credenciais.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Estado atual da sonda.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": {"type": "string", "example": "UP"},
+                    "groups": {
+                      "type": "array",
+                      "items": {"type": "string", "example": "liveness"},
+                      "example": ["liveness", "readiness"]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Estado DOWN ou OUT_OF_SERVICE.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": {"type": "string", "example": "UP"},
+                    "groups": {
+                      "type": "array",
+                      "items": {"type": "string", "example": "liveness"},
+                      "example": ["liveness", "readiness"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/actuator/health/liveness": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "liveness",
+        "summary": "Verificar se o processo está ativo",
+        "description": "Indica o estado de execução da aplicação. Consulta pública sem detalhes internos. Não envie credenciais.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Estado atual da sonda.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          },
+          "503": {
+            "description": "Estado DOWN ou OUT_OF_SERVICE.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          }
+        }
+      }
+    },
+    "/actuator/health/readiness": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "readiness",
+        "summary": "Verificar prontidão para receber tráfego",
+        "description": "A prontidão inclui o estado do banco de dados. Consulta pública sem detalhes internos. Não envie credenciais.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Estado atual da sonda.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          },
+          "503": {
+            "description": "Estado DOWN ou OUT_OF_SERVICE.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          }
+        }
+      }
+    },
+    "/actuator/info": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "applicationInfo",
+        "summary": "Consultar informações do serviço",
+        "description": "Metadados disponibilizados pelo Actuator nesta instalação.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Metadados disponíveis.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/actuator/metrics": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "metricNames",
+        "summary": "Listar as métricas",
+        "description": "Lista os nomes disponíveis. A presença de uma métrica pode depender do tráfego recebido.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Nomes consultáveis nesta instância.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["names"],
+                  "properties": {"names": {"type": "array", "items": {"type": "string", "example": "jvm.memory.used"}}}
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/actuator/metrics/{requiredMetricName}": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "metricValue",
+        "summary": "Consultar uma métrica",
+        "description": "Use o nome exato devolvido pela listagem. Repita tag para combinar dimensões. Consulte os valores disponíveis antes de filtrar.",
+        "x-required-role": "ADMIN",
+        "parameters": [
+          {
+            "name": "requiredMetricName",
+            "in": "path",
+            "description": "Nome da métrica.",
+            "required": true,
+            "schema": {"type": "string", "example": "jvm.memory.used"}
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "description": "Filtro no formato chave:valor, por exemplo area:heap.",
+            "required": false,
+            "schema": {"type": "array", "items": {"type": "string", "example": "area:heap"}}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Medições e dimensões disponíveis.",
+            "headers": {
+              "X-Request-ID": {
+                "description": "UUID gerado pelo servidor para suporte.",
+                "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Metric"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "Bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "base64url",
+        "description": "Token opaco individual gerado a partir de 32 bytes, codificado sem preenchimento. Nunca envie tokens na URL."
+      }
+    },
+    "parameters": {
+      "Page": {
+        "name": "page",
+        "in": "query",
+        "description": "Página a partir de zero. Envie o parâmetro uma única vez.",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "example": 0,
+          "minimum": 0,
+          "maximum": 2147483647,
+          "default": 0
+        }
+      },
+      "Size": {
+        "name": "size",
+        "in": "query",
+        "description": "Itens por página. O produto page × size não pode superar 2.147.483.647.",
+        "required": false,
+        "schema": {"type": "integer", "format": "int64", "example": 50, "minimum": 1, "maximum": 100, "default": 50}
+      },
+      "Key": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Opcional. Envie desde a primeira tentativa. A proteção cobre a mesma conta e operação por 24 horas após a gravação. Uma prévia não reserva a chave. Não troque de rota ao repetir.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "example": "compra-20260403-001",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._~:-]{1,128}$"
+        }
+      },
+      "AccountId": {
+        "name": "id",
+        "in": "path",
+        "description": "UUID da conta que receberá a alteração.",
+        "required": true,
+        "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+      },
+      "TicketId": {
+        "name": "requestId",
+        "in": "path",
+        "description": "UUID do protocolo de eliminação.",
+        "required": true,
+        "schema": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"}
+      },
+      "TransactionId": {
+        "name": "id",
+        "in": "path",
+        "description": "Identificador da transação da própria conta.",
+        "required": true,
+        "schema": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"}
+      },
+      "VoiceKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Consulta apenas recibos de voz legados para os mesmos bytes. A voz não cria novos recibos.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "example": "compra-20260403-001",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._~:-]{1,128}$"
+        }
+      },
+      "Snapshot": {
+        "name": "X-Export-Snapshot",
+        "in": "header",
+        "description": "Obrigatório quando page > 0. Repita o valor da primeira resposta. Em 409 descarte as páginas e recomece na página zero.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "example": "abababababababababababababababababababababababababababababababab",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Parâmetro, formato ou campo inválido. Verifique o tipo JSON e os limites.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InputError"}}}
+      },
+      "Unauthorized": {
+        "description": "Credencial ausente, malformada, revogada ou inválida.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          },
+          "Cache-Control": {
+            "description": "Evita armazenamento da resposta em cache.",
+            "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+          },
+          "WWW-Authenticate": {
+            "description": "Esquema de autenticação.",
+            "schema": {"type": "string", "example": "Bearer", "enum": ["Bearer"]}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/Message"}],
+              "example": {"error": "Credencial ausente ou inválida."}
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Acesso negado à conta, ao papel ou à operação.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          },
+          "Cache-Control": {
+            "description": "Evita armazenamento da resposta em cache.",
+            "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/Message"}], "example": {"error": "Acesso negado."}}
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Registro inexistente ou indisponível para esta conta.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/InputError"}],
+              "example": {"timestamp": "2026-04-03T14:30:00", "status": 404, "error": "Transação não encontrada."}
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Conflito de unicidade, versão, estado ou conteúdo da chave. Consulte o estado atual antes de repetir.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/InputError"}],
+              "example": {"timestamp": "2026-04-03T14:30:00", "status": 409, "error": "Identificador já cadastrado."}
+            }
+          }
+        }
+      },
+      "RateLimit": {
+        "description": "Cota da conta atingida. Aguarde o intervalo informado.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          },
+          "Cache-Control": {
+            "description": "Evita armazenamento da resposta em cache.",
+            "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+          },
+          "Retry-After": {
+            "description": "Segundos até nova tentativa.",
+            "schema": {"type": "integer", "format": "int64", "example": 17, "minimum": 1}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/Message"}],
+              "example": {"error": "Limite de requisições atingido. Tente novamente mais tarde."}
+            }
+          }
+        }
+      },
+      "ServerError": {
+        "description": "Não foi possível concluir a resposta. Confira o extrato antes de repetir uma gravação.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/InputError"}],
+              "example": {
+                "timestamp": "2026-04-03T14:30:00",
+                "status": 500,
+                "error": "Ocorreu um erro inesperado. Use o X-Request-ID para suporte."
+              }
+            }
+          }
+        }
+      },
+      "Gone": {
+        "description": "O lançamento do recibo já foi excluído. A repetição não o recria.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/InputError"}],
+              "example": {"timestamp": "2026-04-03T14:30:00", "status": 410, "error": "A transação foi excluída."}
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Recurso de áudio desabilitado ou provedor indisponível. Confira o extrato antes de repetir.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/InputError"}],
+              "example": {
+                "timestamp": "2026-04-03T14:30:00",
+                "status": 503,
+                "error": "O serviço do assistente está indisponível. Confira o extrato."
+              }
+            }
+          }
+        }
+      },
+      "Precondition": {
+        "description": "O cabeçalho X-Export-Snapshot é necessário para continuar a exportação.",
+        "headers": {
+          "X-Request-ID": {
+            "description": "UUID gerado pelo servidor para suporte.",
+            "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/InputError"}],
+              "example": {
+                "timestamp": "2026-04-03T14:30:00",
+                "status": 428,
+                "error": "Informe X-Export-Snapshot da primeira página."
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Account": {
+        "type": "object",
+        "required": ["id", "username", "role", "active", "createdAt"],
+        "properties": {
+          "id": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "username": {
+            "type": "string",
+            "example": "conta.exemplo",
+            "minLength": 3,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$"
+          },
+          "role": {"type": "string", "example": "USER", "enum": ["USER", "ADMIN"]},
+          "active": {"type": "boolean", "example": true},
+          "createdAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"}
+        }
+      },
+      "NewAccount": {
+        "type": "object",
+        "required": ["username", "role"],
+        "properties": {
+          "username": {
+            "type": "string",
+            "example": "conta.exemplo",
+            "minLength": 3,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$"
+          },
+          "role": {"type": "string", "example": "USER", "enum": ["USER", "ADMIN"]}
+        }
+      },
+      "Credential": {
+        "type": "object",
+        "required": ["id", "username", "role", "active", "token"],
+        "properties": {
+          "id": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "username": {
+            "type": "string",
+            "example": "conta.exemplo",
+            "minLength": 3,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$"
+          },
+          "role": {"type": "string", "example": "USER", "enum": ["USER", "ADMIN"]},
+          "active": {"type": "boolean", "example": true},
+          "token": {
+            "type": "string",
+            "example": "[credencial omitida]",
+            "description": "Valor exibido uma única vez. O exemplo é um marcador sem validade.",
+            "readOnly": true
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {"error": {"type": "string", "example": "Dados inválidos."}}
+      },
+      "InputError": {
+        "type": "object",
+        "required": ["timestamp", "status", "error"],
+        "properties": {
+          "timestamp": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC."
+          },
+          "status": {"type": "integer", "format": "int64", "example": 400},
+          "error": {"type": "string", "example": "Dados inválidos."},
+          "fields": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+            "example": {"description": "A descrição é obrigatória"}
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "UP",
+            "description": "Estado agregado da sonda, por exemplo UP, DOWN ou OUT_OF_SERVICE."
+          }
+        }
+      },
+      "Metric": {
+        "type": "object",
+        "required": ["name", "measurements", "availableTags"],
+        "properties": {
+          "name": {"type": "string", "example": "jvm.memory.used"},
+          "measurements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["statistic", "value"],
+              "properties": {
+                "statistic": {"type": "string", "example": "VALUE"},
+                "value": {"type": "number", "example": 31457280}
+              }
+            }
+          },
+          "availableTags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["tag", "values"],
+              "properties": {
+                "tag": {"type": "string", "example": "area"},
+                "values": {"type": "array", "items": {"type": "string", "example": "heap"}}
+              }
+            }
+          },
+          "description": {"type": "string", "example": "Memória ocupada.", "nullable": true},
+          "baseUnit": {"type": "string", "example": "bytes", "nullable": true}
+        }
+      },
+      "NewTransaction": {
+        "type": "object",
+        "required": ["type", "amount", "description", "category"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "example": "EXPENSE",
+            "description": "Receita aceita INCOME, RECEITA, ENTRADA ou GANHO. Despesa aceita EXPENSE, DESPESA, SAIDA ou GASTO. A leitura ignora caixa e acentos."
+          },
+          "amount": {
+            "type": "number",
+            "example": 89.9,
+            "minimum": 0.01,
+            "description": "Número JSON em reais. O serviço arredonda para centavos com HALF_UP e aceita até 17 dígitos antes da vírgula após o arredondamento."
+          },
+          "description": {
+            "type": "string",
+            "example": "Compra de exemplo",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Texto visível, sem caracteres de controle. O limite vale após remover espaços nas extremidades."
+          },
+          "category": {"type": "string", "example": "ALIMENTACAO", "minLength": 1, "maxLength": 80}
+        }
+      },
+      "Transaction": {
+        "type": "object",
+        "required": ["id", "type", "amount", "description", "category", "occurredAt"],
+        "properties": {
+          "id": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "type": {"type": "string", "example": "EXPENSE", "enum": ["EXPENSE", "INCOME"]},
+          "amount": {"type": "number", "example": 89.9, "multipleOf": 0.01},
+          "description": {
+            "type": "string",
+            "example": "Compra de exemplo",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Texto visível, sem caracteres de controle. O limite vale após remover espaços nas extremidades."
+          },
+          "category": {"type": "string", "example": "ALIMENTACAO", "minLength": 1, "maxLength": 80},
+          "occurredAt": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC."
+          }
+        }
+      },
+      "Balance": {
+        "type": "object",
+        "required": ["totalIncome", "totalExpense", "balance", "transactionCount"],
+        "properties": {
+          "totalIncome": {"type": "number", "example": 1200.5},
+          "totalExpense": {"type": "number", "example": 89.9},
+          "balance": {"type": "number", "example": 1110.6},
+          "transactionCount": {"type": "integer", "format": "int64", "example": 2, "minimum": 0}
+        }
+      },
+      "Command": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "example": "Despesa de 89,90 com mercado",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Use texto sintético e uma operação por mensagem. Solicite uma prévia antes de confirmar."
+          }
+        }
+      },
+      "Answer": {
+        "type": "object",
+        "required": ["transcript", "answer", "mode"],
+        "properties": {
+          "transcript": {"type": "string", "example": "Despesa de 89,90 com mercado"},
+          "answer": {"type": "string", "example": "Confira a despesa antes de confirmar."},
+          "mode": {"type": "string", "example": "demo", "enum": ["demo", "openai"]}
+        }
+      },
+      "Audio": {
+        "type": "object",
+        "required": ["audio"],
+        "properties": {
+          "audio": {
+            "type": "string",
+            "format": "binary",
+            "description": "Um arquivo não vazio. Extensões aceitas são mp3, mp4, mpeg, mpga, wav, m4a, webm, ogg e flac. Arquivo e requisição inteira têm limite de 20 MB por padrão."
+          }
+        }
+      },
+      "VoicePreview": {
+        "type": "object",
+        "required": ["readOnly", "action", "type", "amount", "category", "transactionId", "guidance"],
+        "properties": {
+          "readOnly": {"type": "boolean", "example": true, "enum": [true]},
+          "action": {"type": "string", "example": "CREATE", "enum": ["CREATE", "DELETE", "NONE", "PREVIOUS"]},
+          "type": {"type": "string", "example": "EXPENSE", "enum": ["EXPENSE", "INCOME", null], "nullable": true},
+          "amount": {"type": "string", "example": "89.90", "nullable": true},
+          "category": {"type": "string", "example": "ALIMENTACAO", "nullable": true},
+          "transactionId": {"type": "string", "format": "uuid", "nullable": true},
+          "guidance": {"type": "string", "example": "Revise os dados e use o assistente de texto."}
+        },
+        "example": {
+          "readOnly": true,
+          "action": "CREATE",
+          "type": "EXPENSE",
+          "amount": "89.90",
+          "category": "ALIMENTACAO",
+          "transactionId": null,
+          "guidance": "Revise os dados e use o assistente de texto."
+        }
+      },
+      "Audit": {
+        "type": "object",
+        "required": ["id", "channel", "mode", "status", "createdAt"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64", "example": 12},
+          "channel": {"type": "string", "example": "TEXT", "enum": ["TEXT", "VOICE"]},
+          "mode": {"type": "string", "example": "demo", "enum": ["demo", "openai"]},
+          "status": {"type": "string", "example": "SUCCESS", "enum": ["SUCCESS", "ERROR"]},
+          "createdAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"}
+        }
+      },
+      "Confirmation": {
+        "type": "object",
+        "required": ["confirmation"],
+        "properties": {"confirmation": {"type": "string", "example": "REQUEST_ERASURE", "enum": ["REQUEST_ERASURE"]}}
+      },
+      "Ticket": {
+        "type": "object",
+        "required": ["requestId", "requestedAt", "status"],
+        "properties": {
+          "requestId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "requestedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "status": {"type": "string", "example": "PENDING", "enum": ["PENDING", "IN_REVIEW"]}
+        }
+      },
+      "ReviewItem": {
+        "type": "object",
+        "required": ["requestId", "ownerId", "requestedAt", "status", "reviewerId", "version"],
+        "properties": {
+          "requestId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "ownerId": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "requestedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "status": {"type": "string", "example": "PENDING", "enum": ["PENDING", "IN_REVIEW"]},
+          "reviewerId": {"type": "string", "nullable": true, "format": "uuid"},
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0,
+            "minimum": 0,
+            "description": "Versão inteira devolvida pelo servidor. Releia o pedido em caso de conflito."
+          }
+        },
+        "example": {
+          "requestId": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e",
+          "ownerId": "95f1c9db-b571-4797-8826-5b0f6636fe30",
+          "requestedAt": "2026-04-03T14:30:00Z",
+          "status": "PENDING",
+          "reviewerId": null,
+          "version": 0
+        }
+      },
+      "Claim": {
+        "type": "object",
+        "required": ["confirmation", "expectedVersion"],
+        "properties": {
+          "confirmation": {"type": "string", "example": "CLAIM_REVIEW", "enum": ["CLAIM_REVIEW"]},
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0,
+            "minimum": 0,
+            "description": "Versão inteira devolvida pelo servidor. Releia o pedido em caso de conflito."
+          }
+        }
+      },
+      "Decision": {
+        "type": "object",
+        "required": ["confirmation", "expectedVersion", "decision", "reasonCode"],
+        "properties": {
+          "confirmation": {"type": "string", "example": "RECORD_DECISION", "enum": ["RECORD_DECISION"]},
+          "expectedVersion": {"type": "integer", "format": "int64", "example": 1, "minimum": 0},
+          "decision": {"type": "string", "example": "APPROVED", "enum": ["APPROVED", "DENIED"]},
+          "reasonCode": {
+            "type": "string",
+            "example": "NO_RETENTION_REQUIRED",
+            "enum": ["NO_RETENTION_REQUIRED", "LEGAL_OBLIGATION", "ACTIVE_DISPUTE", "IDENTITY_NOT_VERIFIED"]
+          }
+        }
+      },
+      "Purge": {
+        "type": "object",
+        "required": ["confirmation"],
+        "properties": {
+          "confirmation": {"type": "string", "example": "PURGE_EXPIRED_AUDITS", "enum": ["PURGE_EXPIRED_AUDITS"]}
+        }
+      },
+      "TransactionData": {
+        "type": "object",
+        "required": ["id", "type", "amount", "description", "category", "occurredAt", "createdAt"],
+        "properties": {
+          "id": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "type": {"type": "string", "example": "EXPENSE", "enum": ["EXPENSE", "INCOME"]},
+          "amount": {"type": "string", "example": "89.90", "description": "Valor decimal exportado como texto."},
+          "description": {
+            "type": "string",
+            "example": "Compra de exemplo",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Texto visível, sem caracteres de controle. O limite vale após remover espaços nas extremidades."
+          },
+          "category": {"type": "string", "example": "ALIMENTACAO", "minLength": 1, "maxLength": 80},
+          "occurredAt": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC."
+          },
+          "createdAt": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC."
+          }
+        }
+      },
+      "OperationData": {
+        "type": "object",
+        "required": ["operation", "resourceId", "deleted", "expiresAt"],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "example": "CREATE",
+            "enum": ["CREATE", "DELETE", "ASSISTANT_TEXT", "ASSISTANT_VOICE"]
+          },
+          "resourceId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "deleted": {"type": "boolean", "example": false},
+          "expiresAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"}
+        }
+      },
+      "HolderEvent": {
+        "type": "object",
+        "required": ["requestId", "status", "reasonCode", "recordedAt", "version"],
+        "properties": {
+          "requestId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "status": {
+            "type": "string",
+            "example": "PENDING",
+            "enum": ["PENDING", "IN_REVIEW", "WITHDRAWN", "APPROVED", "DENIED"]
+          },
+          "reasonCode": {
+            "type": "string",
+            "example": "REQUESTED_BY_HOLDER",
+            "enum": [
+              "REQUESTED_BY_HOLDER",
+              "CLAIMED",
+              "WITHDRAWN_BY_HOLDER",
+              "NO_RETENTION_REQUIRED",
+              "LEGAL_OBLIGATION",
+              "ACTIVE_DISPUTE",
+              "IDENTITY_NOT_VERIFIED",
+              "LEGACY_IMPORT"
+            ]
+          },
+          "recordedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0,
+            "minimum": 0,
+            "description": "Versão inteira devolvida pelo servidor. Releia o pedido em caso de conflito."
+          }
+        }
+      },
+      "ReviewEvent": {
+        "type": "object",
+        "required": ["ownerId", "actorId", "requestId", "status", "reasonCode", "recordedAt", "version"],
+        "properties": {
+          "ownerId": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "actorId": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "requestId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "status": {
+            "type": "string",
+            "example": "PENDING",
+            "enum": ["PENDING", "IN_REVIEW", "WITHDRAWN", "APPROVED", "DENIED"]
+          },
+          "reasonCode": {
+            "type": "string",
+            "example": "REQUESTED_BY_HOLDER",
+            "enum": [
+              "REQUESTED_BY_HOLDER",
+              "CLAIMED",
+              "WITHDRAWN_BY_HOLDER",
+              "NO_RETENTION_REQUIRED",
+              "LEGAL_OBLIGATION",
+              "ACTIVE_DISPUTE",
+              "IDENTITY_NOT_VERIFIED",
+              "LEGACY_IMPORT"
+            ]
+          },
+          "recordedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0,
+            "minimum": 0,
+            "description": "Versão inteira devolvida pelo servidor. Releia o pedido em caso de conflito."
+          }
+        }
+      },
+      "HolderEventPage": {
+        "type": "object",
+        "required": ["page", "hasNext", "items"],
+        "properties": {
+          "page": {"type": "integer", "format": "int64", "example": 0, "minimum": 0},
+          "hasNext": {"type": "boolean", "example": false},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/HolderEvent"}, "maxItems": 100}
+        }
+      },
+      "ReviewEventPage": {
+        "type": "object",
+        "required": ["page", "hasNext", "items"],
+        "properties": {
+          "page": {"type": "integer", "format": "int64", "example": 0, "minimum": 0},
+          "hasNext": {"type": "boolean", "example": false},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEvent"}, "maxItems": 100}
+        }
+      },
+      "ReviewItemPage": {
+        "type": "object",
+        "required": ["page", "hasNext", "items"],
+        "properties": {
+          "page": {"type": "integer", "format": "int64", "example": 0, "minimum": 0},
+          "hasNext": {"type": "boolean", "example": false},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewItem"}, "maxItems": 100}
+        }
+      },
+      "ExportPage": {
+        "type": "object",
+        "required": [
+          "page",
+          "pageSize",
+          "hasNext",
+          "account",
+          "transactions",
+          "audits",
+          "operations",
+          "erasureRequests",
+          "erasureHistory",
+          "auditHolds"
+        ],
+        "properties": {
+          "page": {"type": "integer", "format": "int64", "example": 0, "minimum": 0},
+          "pageSize": {"type": "integer", "format": "int64", "example": 100, "enum": [100]},
+          "hasNext": {"type": "boolean", "example": false},
+          "account": {"$ref": "#/components/schemas/Account"},
+          "transactions": {"type": "array", "items": {"$ref": "#/components/schemas/TransactionData"}},
+          "audits": {"type": "array", "items": {"$ref": "#/components/schemas/Audit"}},
+          "operations": {"type": "array", "items": {"$ref": "#/components/schemas/OperationData"}},
+          "erasureRequests": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}},
+          "erasureHistory": {"type": "array", "items": {"$ref": "#/components/schemas/HolderEvent"}},
+          "auditHolds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["requestId", "createdAt"],
+              "properties": {
+                "requestId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+                "createdAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"}
+              }
+            }
+          }
+        }
+      },
+      "FullExport": {
+        "type": "object",
+        "required": [
+          "account",
+          "transactions",
+          "audits",
+          "operations",
+          "erasureRequests",
+          "erasureHistory",
+          "auditHolds",
+          "complete"
+        ],
+        "properties": {
+          "account": {"$ref": "#/components/schemas/Account"},
+          "transactions": {"type": "array", "items": {"$ref": "#/components/schemas/TransactionData"}},
+          "audits": {"type": "array", "items": {"$ref": "#/components/schemas/Audit"}},
+          "operations": {"type": "array", "items": {"$ref": "#/components/schemas/OperationData"}},
+          "erasureRequests": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}},
+          "erasureHistory": {"type": "array", "items": {"$ref": "#/components/schemas/HolderEvent"}},
+          "auditHolds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["requestId", "createdAt"],
+              "properties": {
+                "requestId": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+                "createdAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"}
+              }
+            }
+          },
+          "complete": {"type": "boolean", "example": true, "enum": [true]}
+        }
+      }
+    }
+  }
+}

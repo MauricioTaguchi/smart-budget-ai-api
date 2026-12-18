@@ -33,19 +33,22 @@ Acesso remoto depende de um proxy reverso HTTPS configurado deliberadamente. Sob
 
 | Operação | Anônimo | USER ativo | ADMIN ativo |
 |---|---|---|---|
-| Probe `/actuator/health` e subcaminhos | Permitido | Permitido | Permitido |
+| `/actuator/health`, `/actuator/health/liveness` e `/actuator/health/readiness` | Permitido | Permitido | Permitido |
 | Outros endpoints Actuator expostos | Negado | Negado | Permitido |
 | Criar/listar/resumir transações | Negado | Próprio escopo | Próprio escopo |
 | Excluir transação por UUID | Negado | Somente própria | Somente própria |
 | Assistente texto/voz e ferramentas | Negado | Próprio escopo | Próprio escopo |
 | Listar auditorias do assistente | Negado | Somente próprias | Somente próprias |
 | Exportar dados e acompanhar pedidos de eliminação | Negado | Próprio escopo | Próprio escopo |
+| Ver fila e trilha administrativa de eliminação | Negado | Negado | Permitido |
+| Assumir análise de eliminação | Negado | Negado | Exige independência e versão atual |
+| Registrar decisão de eliminação | Negado | Negado | Somente o revisor atribuído, com versão atual |
 | Expurgar metadados vencidos | Negado | Negado | Exige política e confirmação |
 | Listar/criar principais | Negado | Negado | Permitido |
 | Rotacionar/revogar credencial | Negado | Negado | Permitido, com proteção administrativa |
 | Ler registros legados sem proprietário | Negado | Negado | Negado |
 
-O papel de administrador controla identidades e credenciais. Ele não confere acesso geral aos dados financeiros. Cada operação usa a identidade autenticada, inclusive nas consultas do assistente. A revogação bloqueia novas requisições sem excluir os dados da conta. A própria conta e o último administrador ativo não podem ser revogados.
+O papel de administrador controla identidades, credenciais e a revisão dos pedidos de eliminação. A decisão administrativa não apaga dados automaticamente. Consulte o [fluxo de análise e retenção](PRIVACIDADE.md#operação-dos-pedidos). Ele não confere acesso geral aos dados financeiros. Cada operação usa a identidade autenticada, inclusive nas consultas do assistente. A revogação bloqueia novas requisições sem excluir os dados da conta. A própria conta e o último administrador ativo não podem ser revogados.
 
 Clientes devem enviar somente os campos previstos em cada corpo JSON. Propriedades extras, incluindo `ownerId` e `owner_id`, resultam em HTTP 400 antes de gravar a transação ou processar a mensagem do assistente. Na atualização de clientes antigos, remova campos adicionais e continue enviando a credencial no cabeçalho `Authorization`.
 
@@ -53,7 +56,7 @@ O console H2 fica desabilitado. Caminhos fora de `/api/**` e dos endpoints Actua
 
 ## Migração sem atribuir titular por inferência
 
-O Flyway executa as migrações versionadas de `src/main/resources/db/migration`. A versão 1 representa o esquema legado. A versão 2 acrescenta identidade e vínculos de proprietário, a 3 registra a idempotência e a 4 separa o acervo antigo de auditoria e cria os pedidos de eliminação. Hibernate valida o resultado, sem atualizar tabelas automaticamente. `baselineOnMigrate` permanece desabilitado.
+O Flyway executa as migrações versionadas de `src/main/resources/db/migration`. A versão 1 representa o esquema legado. A versão 2 acrescenta identidade e vínculos de proprietário, a 3 registra a idempotência e a 4 separa o acervo antigo de auditoria e cria os pedidos de eliminação. A versão 5 conserva os pedidos existentes, acrescenta o responsável pela análise, registra eventos e protege a retenção. Hibernate valida o resultado, sem atualizar tabelas automaticamente. `baselineOnMigrate` permanece desabilitado.
 
 O projeto usa Flyway 13.15.0 com H2 2.5.252 e mantém o módulo PostgreSQL na mesma versão do Flyway. A inicialização falha se o diretório de migrações estiver ausente ou se um script tiver nome inválido. `H2LegacyMigrationTest` verifica a compatibilidade com o H2, a recusa de um histórico com checksum alterado e a reinicialização sem repetir migrações.
 
@@ -90,7 +93,7 @@ try {
 }
 ```
 
-5. Inicie a nova versão contra a cópia. O Flyway aplica V2 a V4 e o Hibernate valida. Confira também [o tratamento do legado de auditoria](PRIVACIDADE.md#atualização-e-legado). Confirme as contagens, as restrições e o resultado dos testes de acesso. As linhas preexistentes continuam com `owner_id = NULL`, preservadas no banco e invisíveis a todas as APIs, inclusive para administradores.
+5. Inicie a nova versão contra a cópia. O Flyway aplica V2 a V5 e o Hibernate valida. Confira também [o tratamento do legado de auditoria](PRIVACIDADE.md#atualização-e-legado). Confirme as contagens, as restrições e o resultado dos testes de acesso. As linhas preexistentes continuam com `owner_id = NULL`, preservadas no banco e invisíveis a todas as APIs, inclusive para administradores.
 6. Somente depois de ensaiar a migração e a restauração, planeje uma janela operacional para repetir o procedimento aprovado no banco real. Esta entrega não executa essa janela.
 
 ### Legado em quarentena

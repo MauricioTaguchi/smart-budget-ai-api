@@ -17,6 +17,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.core.io.ByteArrayResource;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -66,6 +67,20 @@ class OpenAiPrivacyTest {
         assertThat(result.mode()).isEqualTo("openai");
         verify(audit).success(owner, "TEXT");
         verifyNoInteractions(chat, transcriber, speech, summary, create, delete);
+    }
+
+    @Test
+    void expenseSearchesStayLocalAndNeverInvokeAFinancialWrite() {
+        when(list.expenses(owner, 0, 50)).thenReturn(new ListTransactionsUseCase.Page(List.of(transaction), false));
+        when(summary.expenses(owner, LocalDate.of(2025, 12, 1), LocalDate.of(2026, 1, 1)))
+                .thenReturn(BigDecimal.TEN);
+        assertThat(assistant.processText(owner, "Quais foram os meus últimos gastos?", StubWrite.DIRECT).answer())
+                .contains(transaction.description());
+        assertThat(assistant.processText(owner, "Quanto gastei em 12/2025?", StubWrite.DIRECT).answer())
+                .contains("R$ 10.00", "UTC");
+        assertThat(assistant.processText(owner, "Quanto gastei no mercado?", StubWrite.DIRECT).answer())
+                .contains("filtro ou período").doesNotContain("R$");
+        verifyNoInteractions(chat, transcriber, speech, create, delete);
     }
 
     @Test

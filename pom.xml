@@ -107,6 +107,31 @@
                         <phase>test</phase>
                         <goals><goal>report</goal></goals>
                     </execution>
+                    <execution>
+                        <id>financial-coverage</id>
+                        <phase>verify</phase>
+                        <goals><goal>check</goal></goals>
+                        <configuration>
+                            <rules><rule>
+                                <element>CLASS</element>
+                                <includes>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency*</include>
+                                    <include>com.mauriciotaguchi.smartbudget.domain.model.FinancialTransaction</include>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.ai.AiCommandPolicy</include>
+                                    <include>com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase</include>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.ai.LocalFinancialQueries</include>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.ai.SpendingPeriod</include>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.security.AccountRequestLimitFilter</include>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.privacy.PrivacyService</include>
+                                    <include>com.mauriciotaguchi.smartbudget.infrastructure.privacy.PrivacyExportService</include>
+                                </includes>
+                                <limits>
+                                    <limit><counter>LINE</counter><value>COVEREDRATIO</value><minimum>0.85</minimum></limit>
+                                    <limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>0.70</minimum></limit>
+                                </limits>
+                            </rule></rules>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
         </plugins>

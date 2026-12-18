@@ -102,6 +102,7 @@ public class FinancialIdempotency {
     }
 
     private record Receipt(UUID id, boolean deleted) {}
+    private record StoredReceipt(String hash, Receipt receipt, OffsetDateTime expiresAt) {}
 
     // CURRENT_TIMESTAMP is fixed at transaction start, before the owner lock can block.
     private OffsetDateTime receiptTime() {
@@ -165,7 +166,7 @@ public class FinancialIdempotency {
         public Optional<String> previousAnswer() {
             requireActiveCredential(false);
             if (keyHash == null) return Optional.empty();
-            return lookup(receiptTime()).map(receipt -> {
+            return lookup(false).map(receipt -> {
                 if (receipt.deleted()) return "Transação excluída com sucesso.";
                 return creationAnswer(reload(receipt.id()));
             });
@@ -200,23 +201,32 @@ public class FinancialIdempotency {
             // The lock is released before any further provider or audio calls.
             requireActiveCredential(true);
             if (keyHash == null) return Optional.empty();
-            // Use one cutoff so an expiry between DELETE and SELECT cannot hide an existing key.
-            OffsetDateTime cutoff = receiptTime();
-            jdbc.update("""
-                    DELETE FROM financial_idempotency
-                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at <= ?
-                    """, owner, operation.name(), keyHash, cutoff);
-            return lookup(cutoff);
+            return lookup(true);
         }
 
-        private Optional<Receipt> lookup(OffsetDateTime cutoff) {
-            return jdbc.query("""
-                    SELECT request_hash, resource_id, deleted FROM financial_idempotency
-                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at > ?
-                    """, (rs, n) -> {
-                if (!requestHash.equals(rs.getString("request_hash"))) throw conflict();
-                return new Receipt(rs.getObject("resource_id", UUID.class), rs.getBoolean("deleted"));
-            }, owner, operation.name(), keyHash, cutoff).stream().findFirst();
+        private Optional<Receipt> lookup(boolean writing) {
+            // Lock before sampling the clock. The scheduled purge cannot remove a valid
+            // receipt between the expiry decision and the replay of a financial write.
+            String sql = """
+                    SELECT request_hash, resource_id, deleted, expires_at FROM financial_idempotency
+                    WHERE owner_id = ? AND operation = ? AND key_hash = ?
+                    """ + (writing ? " FOR UPDATE" : "");
+            var rows = jdbc.query(sql, (rs, n) -> new StoredReceipt(rs.getString("request_hash"),
+                    new Receipt(rs.getObject("resource_id", UUID.class), rs.getBoolean("deleted")),
+                    rs.getObject("expires_at", OffsetDateTime.class)), owner, operation.name(), keyHash);
+            if (rows.isEmpty()) return Optional.empty();
+            StoredReceipt stored = rows.get(0);
+            if (!stored.expiresAt().isAfter(receiptTime())) {
+                if (writing) {
+                    jdbc.update("""
+                            DELETE FROM financial_idempotency
+                            WHERE owner_id = ? AND operation = ? AND key_hash = ?
+                            """, owner, operation.name(), keyHash);
+                }
+                return Optional.empty();
+            }
+            if (!requestHash.equals(stored.hash())) throw conflict();
+            return Optional.of(stored.receipt());
         }
 
         private void complete(UUID id, boolean deleted) {
