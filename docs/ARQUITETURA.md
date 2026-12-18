@@ -36,6 +36,14 @@ O retorno direto da ferramenta é uma frase fixa. A aplicação só informa suce
 
 O domínio confere os limites de `NUMERIC(19, 2)` antes da persistência. O primeiro valor que arredondaria para 18 dígitos inteiros é `99999999999999999.995`. A descrição admite até 200 caracteres e a categoria até 80 depois da normalização. Uma violação devolve HTTP 400 sem enviar o conteúdo ao banco de transações. A auditoria de falhas grava o estado `ERROR` sem a mensagem de exceção.
 
+## Confirmação, extrato e inicialização
+
+A transcrição é uma sugestão. Uma chamada de voz, inclusive com a palavra “confirmar”, não recebe permissão para alterar o extrato. O titular pode revisar a sugestão em `/api/assistant/voice/preview` antes de autorizar uma operação por texto.
+
+Nas alterações feitas pelo assistente, o registro de sucesso, a mudança financeira e o recibo opcional compartilham a mesma transação. Uma falha de auditoria nessa etapa desfaz os três. As chamadas ao provedor ficam fora da transação de escrita.
+
+A listagem ordena por data da movimentação e usa o identificador para desempatar. O banco calcula a soma e a quantidade por tipo para o resumo. A página exibida não limita o saldo. Na inicialização, a aplicação prepara o esquema e valida a conta administrativa antes de aceitar conexões.
+
 ## Limites do controle
 
 - A [chave de idempotência](IDEMPOTENCY.md) protege o reenvio da mesma operação na mesma conta por 24 horas. Sem a chave ou após a expiração, consulte o extrato antes de tentar de novo.

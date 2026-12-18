@@ -34,7 +34,7 @@ Remove-Item Env:APP_BOOTSTRAP_ADMIN_TOKEN, Env:APP_BOOTSTRAP_ADMIN_USERNAME
 Remove-Item Env:SPRING_DATASOURCE_URL, Env:SPRING_PROFILES_ACTIVE
 ```
 
-Quando `http://127.0.0.1:8080/actuator/health` responder com `UP`, use a mesma sessão para criar a conta de teste. Evite exibir `$principal`, que contém o token individual.
+Quando `http://127.0.0.1:8080/actuator/health/readiness` responder com `UP`, use a mesma sessão para criar a conta de teste. Evite exibir `$principal`, que contém o token individual.
 
 ```powershell
 $api = 'http://127.0.0.1:8080/api'
@@ -71,6 +71,20 @@ No modo local, a exclusão está disponível pela rota HTTP. No perfil `openai`,
 
 Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para centavos com `HALF_UP` e aceita até 17 dígitos inteiros depois do arredondamento. A descrição admite 200 caracteres e a categoria, 80, após remover espaços nas pontas e converter a categoria em maiúsculas. Exceder esses limites retorna HTTP 400 antes da gravação.
 
+## Conferir uma sugestão por voz
+
+As rotas de voz exigem o perfil `openai` e a credencial do titular. Se o aplicativo usava áudio para lançar ou excluir uma transação, ajuste o fluxo antes de atualizar.
+
+1. Envie o campo `audio` como `multipart/form-data` para `POST /api/assistant/voice/preview`. A resposta em JSON traz uma sugestão, com `readOnly` igual a `true`. A rota anterior, `POST /api/assistant/voice`, devolve uma orientação em MP3.
+2. Confira o tipo, o valor e a categoria ou o identificador de exclusão. Uma transcrição pode omitir uma palavra como “não”. Se receber `NONE`, peça esclarecimento. Em caso de `PREVIOUS`, consulte o extrato para verificar uma operação anterior à atualização.
+3. Somente depois da aprovação da pessoa, envie uma nova mensagem a `POST /api/assistant/text`. Um exemplo é `Confirmar despesa de 10,00 na categoria MERCADO`. Use uma chave de reenvio própria para essa confirmação. Não transforme a sugestão em uma confirmação automática.
+
+## Extrato e saldo
+
+`GET /api/transactions?page=0&size=50` devolve uma lista com as transações mais recentes da conta. Os cabeçalhos `X-Page`, `X-Page-Size` e `X-Has-Next` indicam a posição, o tamanho e se há outra página. Sem parâmetros, a primeira página tem índice zero e traz até 50 itens. O máximo é 100. Se houver novas movimentações entre consultas, a posição dos itens poderá mudar.
+
+Para obter o saldo completo, use `GET /api/transactions/summary`. O banco calcula os totais de todas as páginas, separados por titular. As novas datas em `occurredAt` e `createdAt` usam UTC e mantêm o formato sem sufixo. Para interpretar dados anteriores, confirme o fuso do servidor de origem. A atualização preserva os horários históricos.
+
 ## Configuração e dados existentes
 
 - **Execução direta.** Sem a variável do exemplo, o H2 usa o arquivo local em `./data/smartbudget`. O servidor escuta em `127.0.0.1`. Para acesso remoto, use um proxy HTTPS e restrinja a porta da aplicação.
@@ -88,9 +102,10 @@ Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para
 | POST | `/api/admin/principals/{id}/rotate-token` | `ADMIN`: substitui o token, reativa a conta e entrega o novo uma vez |
 | POST | `/api/admin/principals/{id}/revoke` | `ADMIN`: revoga o acesso da conta |
 | POST | `/api/assistant/text` | autenticado: interpreta comando no próprio escopo |
-| POST | `/api/assistant/voice` | autenticado: transcreve o áudio e devolve MP3 no perfil `openai` |
+| POST | `/api/assistant/voice` | orientação em MP3, sem efetivar operações |
+| POST | `/api/assistant/voice/preview` | prévia em JSON, sem efetivar operações |
 | POST | `/api/transactions` | autenticado: cria transação com proprietário obtido da autenticação |
-| GET | `/api/transactions` | autenticado: lista somente as próprias transações |
+| GET | `/api/transactions` | autenticado: lista as próprias transações por página |
 | GET | `/api/transactions/summary` | autenticado: resume somente as próprias transações |
 | DELETE | `/api/transactions/{id}` | autenticado: remove somente uma transação própria |
 | GET | `/api/audits` | Metadados das 100 interações próprias mais recentes |
@@ -105,9 +120,9 @@ O administrador gerencia credenciais. Consultas de transações, resumos e audit
 
 ## Testes
 
-Execute `mvn verify` com Maven 3.10 e JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
+Execute `./mvnw verify` no Linux e no macOS com JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
 
-Para conferir a confirmação e os limites de criação pelo HTTP local, execute `mvn -Dtest=FinancialCommandRegressionTest test`.
+Para conferir a confirmação e os limites de criação pelo HTTP local, execute `./mvnw -Dtest=FinancialCommandRegressionTest test`.
 
 ## Privacidade
 

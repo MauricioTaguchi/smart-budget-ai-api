@@ -10,7 +10,11 @@ public interface TransactionRepository {
 
     FinancialTransaction save(UUID ownerId, FinancialTransaction transaction);
 
-    List<FinancialTransaction> findAllByOwnerId(UUID ownerId);
+    StatementPage findPageByOwnerId(UUID ownerId, int page, int size);
+
+    List<TransactionTotal> totalsByOwnerId(UUID ownerId);
+
+    record StatementPage(List<FinancialTransaction> items, boolean hasNext) {}
 
     Optional<FinancialTransaction> findByIdAndOwnerId(UUID id, UUID ownerId);
 

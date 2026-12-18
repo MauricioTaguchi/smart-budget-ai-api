@@ -20,7 +20,7 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
-      - run: mvn --batch-mode verify
+      - run: ./mvnw --batch-mode verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -57,4 +57,4 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
-      - run: mvn --batch-mode --no-transfer-progress -Dtest=PostgresMigrationTest test
+      - run: ./mvnw --batch-mode --no-transfer-progress -Dtest=PostgresMigrationTest test

@@ -2,6 +2,7 @@ package com.mauriciotaguchi.smartbudget.infrastructure.idempotency;
 
 import com.mauriciotaguchi.smartbudget.application.dto.TransactionView;
 import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
+import com.mauriciotaguchi.smartbudget.infrastructure.ai.AiAuditService;
 import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,12 +34,14 @@ public class FinancialIdempotency {
     private final JdbcTemplate jdbc;
     private final TransactionRepository repository;
     private final TransactionTemplate transaction;
+    private final AiAuditService audit;
 
     public FinancialIdempotency(JdbcTemplate jdbc, TransactionRepository repository,
-                                PlatformTransactionManager manager) {
+                                PlatformTransactionManager manager, AiAuditService audit) {
         this.jdbc = jdbc;
         this.repository = repository;
         this.transaction = new TransactionTemplate(manager);
+        this.audit = audit;
     }
 
     public FinancialWrite bind(UUID owner, Operation operation, String key, String... fields) {
@@ -50,18 +53,20 @@ public class FinancialIdempotency {
                 || !actor.id().equals(owner) || actor.credentialHash() == null) {
             throw new AccessDeniedException("Acesso negado.");
         }
-        if (key == null) return new BoundWrite(actor, operation.name(), null, null);
+        if (key == null) return new BoundWrite(actor, operation, null, null);
         if (!key.matches("[A-Za-z0-9._~:-]{1,128}")) {
             throw new IllegalArgumentException("Idempotency-Key inválida. Envie um único identificador de até 128 caracteres.");
         }
         // Bind the request digest to the raw client nonce, not to its persisted hash.
-        return new BoundWrite(actor, operation.name(), digest("key", owner, operation, key),
+        return new BoundWrite(actor, operation, digest("key", owner, operation, key),
                 digest("request", owner, operation, key, fields));
     }
 
-    public FinancialWrite voice(UUID owner, String key, byte[] audio) {
-        if (key == null) return bind(owner, Operation.ASSISTANT_VOICE, null);
-        return bind(owner, Operation.ASSISTANT_VOICE, key, HexFormat.of().formatHex(sha256().digest(audio)));
+    /** Compatibility lookup for receipts issued before voice became read-only. */
+    public VoiceReceipt voice(UUID owner, String key, byte[] audio) {
+        String fingerprint = key == null ? "" : HexFormat.of().formatHex(sha256().digest(audio));
+        var lookup = bind(owner, Operation.ASSISTANT_VOICE, key, fingerprint);
+        return () -> lookup.previousAnswer().isPresent();
     }
 
     private static String digest(String domain, UUID owner, Operation operation, String key, String... fields) {
@@ -98,11 +103,11 @@ public class FinancialIdempotency {
     private final class BoundWrite implements FinancialWrite {
         private final UUID owner;
         private final String credentialHash;
-        private final String operation;
+        private final Operation operation;
         private final String keyHash;
         private final String requestHash;
 
-        private BoundWrite(AuthenticatedPrincipal actor, String operation, String keyHash, String requestHash) {
+        private BoundWrite(AuthenticatedPrincipal actor, Operation operation, String keyHash, String requestHash) {
             this.owner = actor.id();
             this.credentialHash = actor.credentialHash();
             this.operation = operation;
@@ -113,15 +118,14 @@ public class FinancialIdempotency {
         @Override
         public TransactionView create(Supplier<TransactionView> action) {
             return transaction.execute(status -> {
-                lockOwner();
-                if (keyHash == null) return action.get();
-                Optional<Receipt> previous = lookup();
+                lockOwner(Operation.CREATE);
+                Optional<Receipt> previous = keyHash == null ? Optional.empty() : lookup();
                 if (previous.isPresent()) {
                     if (previous.get().deleted()) throw conflict();
                     return reload(previous.get().id());
                 }
                 TransactionView saved = action.get();
-                remember(saved.id(), false);
+                complete(saved.id(), false);
                 return saved;
             });
         }
@@ -129,18 +133,14 @@ public class FinancialIdempotency {
         @Override
         public void delete(UUID id, Runnable action) {
             transaction.executeWithoutResult(status -> {
-                lockOwner();
-                if (keyHash == null) {
-                    action.run();
-                    return;
-                }
-                Optional<Receipt> previous = lookup();
+                lockOwner(Operation.DELETE);
+                Optional<Receipt> previous = keyHash == null ? Optional.empty() : lookup();
                 if (previous.isPresent()) {
                     if (!previous.get().equals(new Receipt(id, true))) throw conflict();
                     return;
                 }
                 action.run();
-                remember(id, true);
+                complete(id, true);
             });
         }
 
@@ -150,8 +150,14 @@ public class FinancialIdempotency {
             if (keyHash == null) return Optional.empty();
             return lookup().map(receipt -> {
                 if (receipt.deleted()) return "Transação excluída com sucesso.";
-                return "Transação já registrada. ID: " + reload(receipt.id()).id();
+                return creationAnswer(reload(receipt.id()));
             });
+        }
+
+        @Override
+        public String creationAnswer(TransactionView saved) {
+            return keyHash == null ? FinancialWrite.super.creationAnswer(saved)
+                    : "Transação já registrada. ID: " + saved.id();
         }
 
         private TransactionView reload(UUID id) {
@@ -169,7 +175,10 @@ public class FinancialIdempotency {
             }
         }
 
-        private void lockOwner() {
+        private void lockOwner(Operation directOperation) {
+            if (operation != directOperation && operation != Operation.ASSISTANT_TEXT) {
+                throw new AccessDeniedException("Operação incompatível com o canal.");
+            }
             // Check under the write transaction, including when no retry key was supplied.
             // The lock is released before any further provider or audio calls.
             requireActiveCredential(true);
@@ -177,7 +186,7 @@ public class FinancialIdempotency {
             jdbc.update("""
                     DELETE FROM financial_idempotency
                     WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at <= CURRENT_TIMESTAMP
-                    """, owner, operation, keyHash);
+                    """, owner, operation.name(), keyHash);
         }
 
         private Optional<Receipt> lookup() {
@@ -187,16 +196,20 @@ public class FinancialIdempotency {
                     """, (rs, n) -> {
                 if (!requestHash.equals(rs.getString("request_hash"))) throw conflict();
                 return new Receipt(rs.getObject("resource_id", UUID.class), rs.getBoolean("deleted"));
-            }, owner, operation, keyHash).stream().findFirst();
+            }, owner, operation.name(), keyHash).stream().findFirst();
         }
 
-        private void remember(UUID id, boolean deleted) {
+        private void complete(UUID id, boolean deleted) {
+            // This runs inside the same transaction as the mutation, even without a key.
+            // A replay returns above and never attempts a second success event.
+            if (operation == Operation.ASSISTANT_TEXT) audit.success(owner, "TEXT");
+            if (keyHash == null) return;
             OffsetDateTime now = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", OffsetDateTime.class);
             jdbc.update("""
                     INSERT INTO financial_idempotency
                     (owner_id, operation, key_hash, request_hash, resource_id, deleted, expires_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, owner, operation, keyHash, requestHash, id, deleted, now.plusHours(24));
+                    """, owner, operation.name(), keyHash, requestHash, id, deleted, now.plusHours(24));
         }
 
         private ResponseStatusException conflict() {

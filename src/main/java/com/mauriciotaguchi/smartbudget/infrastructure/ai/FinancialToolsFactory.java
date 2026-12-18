@@ -26,10 +26,6 @@ public class FinancialToolsFactory {
         return queries.answer(trustedOwnerId, message, policy);
     }
 
-    public FinancialTools forOwner(UUID trustedOwnerId, AiCommandPolicy.Confirmation confirmation) {
-        return forOwner(trustedOwnerId, confirmation, FinancialWrite.UNKEYED);
-    }
-
     public FinancialTools forOwner(UUID trustedOwnerId, AiCommandPolicy.Confirmation confirmation, FinancialWrite write) {
         return new FinancialTools(trustedOwnerId, confirmation, create, delete, write);
     }

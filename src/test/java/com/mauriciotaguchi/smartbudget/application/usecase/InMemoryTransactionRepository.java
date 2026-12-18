@@ -1,15 +1,19 @@
 package com.mauriciotaguchi.smartbudget.application.usecase;
 
 import com.mauriciotaguchi.smartbudget.domain.model.FinancialTransaction;
+import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
 import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
+import com.mauriciotaguchi.smartbudget.domain.repository.TransactionTotal;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.Map;
-import java.util.HashMap;
-import java.util.Objects;
 
 class InMemoryTransactionRepository implements TransactionRepository {
 
@@ -24,7 +28,32 @@ class InMemoryTransactionRepository implements TransactionRepository {
     }
 
     @Override
-    public List<FinancialTransaction> findAllByOwnerId(UUID ownerId) {
+    public StatementPage findPageByOwnerId(UUID ownerId, int page, int size) {
+        var rows = findAllByOwnerId(ownerId).stream()
+                .sorted(Comparator.comparing(FinancialTransaction::getOccurredAt)
+                        .thenComparing(row -> row.getId().toString()).reversed())
+                .skip((long) page * size)
+                .limit(size + 1L)
+                .toList();
+        return new StatementPage(rows.stream().limit(size).toList(), rows.size() > size);
+    }
+
+    @Override
+    public List<TransactionTotal> totalsByOwnerId(UUID ownerId) {
+        var totals = new ArrayList<TransactionTotal>();
+        for (var type : TransactionType.values()) {
+            var amounts = findAllByOwnerId(ownerId).stream()
+                    .filter(row -> row.getType() == type)
+                    .map(FinancialTransaction::getAmount).toList();
+            if (!amounts.isEmpty()) {
+                totals.add(new TransactionTotal(type, amounts.stream().reduce(BigDecimal.ZERO, BigDecimal::add),
+                        amounts.size()));
+            }
+        }
+        return totals;
+    }
+
+    List<FinancialTransaction> findAllByOwnerId(UUID ownerId) {
         return List.copyOf(byOwner.getOrDefault(Objects.requireNonNull(ownerId), List.of()));
     }
 

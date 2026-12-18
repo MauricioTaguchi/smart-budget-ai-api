@@ -1,6 +1,8 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.web;
 
 import com.jayway.jsonpath.JsonPath;
+import com.mauriciotaguchi.smartbudget.application.dto.FinancialSummary;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -9,12 +11,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -177,6 +182,92 @@ class PrincipalSecurityHttpIntegrationTest {
         assertThat(request("GET", "/api/transactions", alice.token(), null).body()).contains(aliceTransaction);
         assertStatus(request("DELETE", "/api/transactions/" + bobTransaction, bob.token(), null), 204);
         assertThat(array(request("GET", "/api/transactions", bob.token(), null))).isEmpty();
+    }
+
+    @Test
+    void statementIsStableAcrossTiesAndPagesAndSummaryIncludesEveryOwnedCent() throws Exception {
+        Principal owner = newPrincipal("USER");
+        Principal other = newPrincipal("USER");
+        String path = "/api/transactions";
+        String sql = """
+                INSERT INTO financial_transactions
+                    (id, owner_id, type, transaction_amount, description, category, occurred_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 'TEST', ?, CURRENT_TIMESTAMP)
+                """;
+        LocalDateTime time = LocalDateTime.of(2026, 4, 3, 12, 30);
+        long prefix = UUID.randomUUID().getMostSignificantBits();
+        for (int i = 1; i <= 101; i++) {
+            boolean income = i <= 2;
+            jdbc.update(sql, new UUID(prefix, i), UUID.fromString(owner.id()), income ? "INCOME" : "EXPENSE",
+                    new BigDecimal(income ? "99999999999999999.99" : "0.01"), "item-" + i,
+                    i == 1 ? time.plusSeconds(1) : time);
+        }
+        jdbc.update(sql, UUID.randomUUID(), UUID.fromString(other.id()), "INCOME", BigDecimal.TEN,
+                "other-owner", time.plusDays(1));
+        jdbc.update(sql, UUID.randomUUID(), null, "INCOME", BigDecimal.TEN,
+                "unassigned", time.plusDays(1));
+
+        var first = request("GET", path, owner.token(), null);
+        var second = request("GET", path + "?page=1&ownerId=" + other.id(), owner.token(), null);
+        var last = request("GET", path + "?page=2&size=50", owner.token(), null);
+        assertPage(first, 0, 50, true, 50);
+        assertPage(second, 1, 50, true, 50);
+        assertPage(last, 2, 50, false, 1);
+        var descriptions = new ArrayList<String>();
+        for (var response : List.of(first, second, last)) {
+            descriptions.addAll(JsonPath.<List<String>>read(response.body(), "$[*].description"));
+        }
+        assertThat(descriptions.get(0)).isEqualTo("item-1");
+        for (int i = 1; i < 101; i++) {
+            assertThat(descriptions.get(i)).isEqualTo("item-" + (102 - i));
+        }
+        assertPage(request("GET", path + "?page=3", owner.token(), null), 3, 50, false, 0);
+        assertPage(request("GET", path + "?size=100", owner.token(), null), 0, 100, true, 100);
+        var single = request("GET", path + "?size=1&ownerId=" + owner.id(), other.token(), null);
+        assertPage(single, 0, 1, false, 1);
+        assertThat(string(single, "$[0].description")).isEqualTo("other-owner");
+
+        var response = request("GET", path + "/summary?ownerId=" + other.id(), owner.token(), null);
+        assertStatus(response, 200);
+        var summary = JsonMapper.builder().build().readValue(response.body(), FinancialSummary.class);
+        assertThat(summary.transactionCount()).isEqualTo(101L);
+        assertThat(summary.totalIncome()).isEqualByComparingTo("199999999999999999.98");
+        assertThat(summary.totalExpense()).isEqualByComparingTo("0.99");
+        assertThat(summary.balance()).isEqualByComparingTo("199999999999999998.99");
+
+        var text = request("POST", "/api/assistant/text", owner.token(), "{\"message\":\"Mostre o extrato\"}");
+        assertStatus(text, 200);
+        assertThat(string(text, "$.answer")).contains("(item-1)", "(item-53)", "/api/transactions?page=1&size=50")
+                .doesNotContain("(item-52)", "(item-2)", "unassigned", "other-owner");
+    }
+
+    @Test
+    void emptyStatementAndInvalidOrAmbiguousPageParametersHaveExplicitResponses() throws Exception {
+        Principal owner = newPrincipal("USER");
+        String path = "/api/transactions";
+        assertPage(request("GET", path, owner.token(), null), 0, 50, false, 0);
+        assertPage(request("GET", path + "?page=2147483647&size=1", owner.token(), null),
+                Integer.MAX_VALUE, 1, false, 0);
+        for (String invalid : List.of("size=0", "size=101", "size=-1", "page=-1", "page=0.5",
+                "page=x", "size=abc", "size=", "page=", "page=0&page=1", "size=1&size=1",
+                "page=2147483648", "size=2147483648", "page=2147483647&size=2")) {
+            assertStatus(request("GET", path + "?" + invalid, owner.token(), null), 400);
+        }
+        var response = request("GET", path + "/summary", owner.token(), null);
+        assertStatus(response, 200);
+        var summary = JsonMapper.builder().build().readValue(response.body(), FinancialSummary.class);
+        assertThat(summary.transactionCount()).isZero();
+        assertThat(summary.totalIncome()).isZero();
+        assertThat(summary.totalExpense()).isZero();
+        assertThat(summary.balance()).isZero();
+    }
+
+    private static void assertPage(HttpResponse<String> response, int page, int size, boolean hasNext, int rows) {
+        assertStatus(response, 200);
+        assertThat(response.headers().firstValue("X-Page")).contains(Integer.toString(page));
+        assertThat(response.headers().firstValue("X-Page-Size")).contains(Integer.toString(size));
+        assertThat(response.headers().firstValue("X-Has-Next")).contains(Boolean.toString(hasNext));
+        assertThat(array(response)).hasSize(rows);
     }
 
     @Test

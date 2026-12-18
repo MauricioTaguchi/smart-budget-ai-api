@@ -3,14 +3,35 @@ package com.mauriciotaguchi.smartbudget.application.usecase;
 import com.mauriciotaguchi.smartbudget.application.dto.CreateTransactionCommand;
 import com.mauriciotaguchi.smartbudget.application.dto.FinancialSummary;
 import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
+import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
+import com.mauriciotaguchi.smartbudget.domain.repository.TransactionTotal;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class GetFinancialSummaryUseCaseTest {
     private final java.util.UUID ownerId = java.util.UUID.randomUUID();
+
+    @Test
+    void summaryReadsOnlyAggregatesAndPreservesCountsLargerThanAnInteger() {
+        TransactionRepository repository = mock(TransactionRepository.class);
+        when(repository.totalsByOwnerId(ownerId)).thenReturn(List.of(
+                new TransactionTotal(TransactionType.EXPENSE, new BigDecimal("21474836.48"), 2147483648L)));
+
+        var summary = new GetFinancialSummaryUseCase(repository).execute(ownerId);
+
+        assertEquals(2147483648L, summary.transactionCount());
+        assertEquals(new BigDecimal("-21474836.48"), summary.balance());
+        verify(repository).totalsByOwnerId(ownerId);
+        verifyNoMoreInteractions(repository);
+    }
 
     @Test
     void shouldCalculateIncomeExpenseAndBalance() {

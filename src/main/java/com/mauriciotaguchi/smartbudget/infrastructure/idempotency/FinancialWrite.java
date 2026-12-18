@@ -8,16 +8,13 @@ import java.util.function.Supplier;
 
 /** Request-bound, including when an assistant tool runs on a different thread. */
 public interface FinancialWrite {
-    // For standalone domain calls only. Every HTTP operation uses FinancialIdempotency.bind
-    // or voice, even without an Idempotency-Key, to recheck its original credential.
-    FinancialWrite UNKEYED = new FinancialWrite() {};
+    TransactionView create(Supplier<TransactionView> action);
 
-    default TransactionView create(Supplier<TransactionView> action) {
-        return action.get();
-    }
+    void delete(UUID id, Runnable action);
 
-    default void delete(UUID id, Runnable action) {
-        action.run();
+    /** Format an already committed result without a second database call. */
+    default String creationAnswer(TransactionView saved) {
+        return "Transação registrada com sucesso.";
     }
 
     /** An assistant retry can skip the provider. The mutation still rechecks under a lock. */

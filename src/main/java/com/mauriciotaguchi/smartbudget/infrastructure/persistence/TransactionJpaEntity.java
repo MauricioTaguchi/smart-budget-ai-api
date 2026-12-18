@@ -8,6 +8,8 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -36,9 +38,12 @@ public class TransactionJpaEntity {
     @Column(nullable = false, length = 80)
     private String category;
 
+    // Bind UTC wall times directly so java.sql.Timestamp cannot apply the JVM's daylight saving rules.
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(name = "occurred_at", nullable = false)
     private LocalDateTime occurredAt;
 
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

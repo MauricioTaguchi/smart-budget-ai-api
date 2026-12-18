@@ -12,6 +12,8 @@ import java.util.Objects;
 @Service
 public class ListTransactionsUseCase {
 
+    public static final int DEFAULT_SIZE = 50;
+    private static final int MAX_SIZE = 100;
     private final TransactionRepository repository;
 
     public ListTransactionsUseCase(TransactionRepository repository) {
@@ -19,10 +21,15 @@ public class ListTransactionsUseCase {
     }
 
     @Transactional(readOnly = true)
-    public List<TransactionView> execute(UUID ownerId) {
+    public Page execute(UUID ownerId, int page, int size) {
         Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
-        return repository.findAllByOwnerId(ownerId).stream()
-                .map(TransactionView::from)
-                .toList();
+        // JPA accepts an int offset. Check the product before building the query.
+        if (page < 0 || size < 1 || size > MAX_SIZE || (long) page * size > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Use página a partir de 0 e tamanho entre 1 e 100, dentro do limite de paginação.");
+        }
+        var slice = repository.findPageByOwnerId(ownerId, page, size);
+        return new Page(slice.items().stream().map(TransactionView::from).toList(), slice.hasNext());
     }
+
+    public record Page(List<TransactionView> items, boolean hasNext) {}
 }

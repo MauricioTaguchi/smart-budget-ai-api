@@ -28,7 +28,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -133,10 +132,10 @@ class FinancialIdempotencyTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void rotationBeforeVoiceCallbackStopsDeletionWithOrWithoutKey(boolean keyed) throws Exception {
+    void rotationBeforeTextCallbackStopsDeletionWithOrWithoutKey(boolean keyed) throws Exception {
         var created = send("POST", CREATE, token, null, EXPENSE);
         UUID id = UUID.fromString(JsonPath.read(created.body(), "$.id"));
-        var write = idempotency.voice(owner, keyed ? key : null, new byte[]{1, 2});
+        var write = idempotency.bind(owner, Operation.ASSISTANT_TEXT, keyed ? key : null, "Confirmar excluir " + id);
         var rotation = send("POST", "/api/admin/principals/" + owner + "/rotate-token", ADMIN, null, null);
         assertThat(rotation.statusCode()).isEqualTo(200);
         String newToken = JsonPath.read(rotation.body(), "$.token");
@@ -184,6 +183,7 @@ class FinancialIdempotencyTest {
         var responses = parallel(TEXT, MESSAGE);
         assertThat(responses).extracting(HttpResponse::statusCode).containsOnly(200);
         assertThat(count()).isOne();
+        assertThat(audits("SUCCESS")).isOne();
         String id = jdbc.queryForObject("SELECT id FROM financial_transactions WHERE owner_id = ?", UUID.class, owner)
                 .toString();
         assertThat(responses).allSatisfy(r -> assertThat(r.body()).contains(id));
@@ -246,6 +246,29 @@ class FinancialIdempotencyTest {
         assertThat(count()).isEqualTo(2);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void auditFailureRollsBackDemoConfirmationBeforeRetry(boolean keyed) throws Exception {
+        String nonce = keyed ? key : null;
+        jdbc.execute("ALTER TABLE ai_interactions ADD CONSTRAINT reject_success "
+                + "CHECK (owner_id <> UUID '" + owner + "' OR status <> 'SUCCESS')");
+        try {
+            assertThat(send("POST", TEXT, token, nonce, MESSAGE).statusCode()).isEqualTo(500);
+        } finally {
+            jdbc.execute("ALTER TABLE ai_interactions DROP CONSTRAINT reject_success");
+        }
+        assertThat(count()).isZero();
+        assertThat(receipts()).isZero();
+        assertThat(audits("SUCCESS")).isZero();
+        assertThat(audits("ERROR")).isOne();
+
+        assertThat(send("POST", TEXT, token, nonce, MESSAGE).statusCode()).isEqualTo(200);
+        if (keyed) assertThat(send("POST", TEXT, token, nonce, MESSAGE).statusCode()).isEqualTo(200);
+        assertThat(count()).isOne();
+        assertThat(audits("SUCCESS")).isOne();
+        assertThat(receipts()).isEqualTo(keyed ? 1 : 0);
+    }
+
     @Test
     void aFailureAfterTheUseCaseRollsBackBothTheLedgerAndTheKey() {
         var write = idempotency.bind(owner, Operation.CREATE, key, "test");
@@ -301,7 +324,7 @@ class FinancialIdempotencyTest {
     }
 
     @Test
-    void aVoiceRetryUsesTheOriginalAudioDigestWithoutSavingAudioOrRepeatingTranscription() {
+    void aSpeechFailureCannotWriteEvenWhenRetryingWithAConfirmation() {
         var model = mock(ChatClient.class);
         var transcriber = mock(TranscriptionModel.class);
         var speech = mock(TextToSpeechModel.class);
@@ -311,18 +334,57 @@ class FinancialIdempotencyTest {
         when(transcriber.transcribe(audio)).thenReturn(CONFIRM);
         when(speech.call(anyString())).thenThrow(new IllegalArgumentException("synthetic-private-message"))
                 .thenReturn(new byte[]{5});
-        modelCreatesExpenseThenFails(model);
-
-        assertThatThrownBy(() -> provider.processVoice(owner, audio, idempotency.voice(owner, key, bytes)))
+        assertThatThrownBy(() -> provider.processVoice(owner, audio, idempotency.voice(owner, key, bytes), true))
                 .isInstanceOf(AiProviderUnavailableException.class).hasMessageNotContaining("synthetic-private-message");
-        assertThat(provider.processVoice(owner, audio, idempotency.voice(owner, key, bytes)).audio())
-                .containsExactly(5);
-        assertThatThrownBy(() -> provider.processVoice(owner, audio, idempotency.voice(owner, key, new byte[]{4})))
-                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("409");
-        verify(transcriber).transcribe(audio);
-        verify(speech, org.mockito.Mockito.times(2)).call("Operação concluída. Consulte o extrato por texto.");
-        verify(model).prompt(REGISTRATION_PROMPT);
+        var again = provider.processVoice(owner, audio, idempotency.voice(owner, key, bytes), true);
+        assertThat(again.audio()).containsExactly(5);
+        assertThat(again.preview().readOnly()).isTrue();
+        assertThat(again.preview().action()).isEqualTo(VoicePreview.Action.CREATE);
+        verify(transcriber, times(2)).transcribe(audio);
+        verify(speech, times(2)).call(again.preview().guidance());
+        verifyNoInteractions(model);
+        assertThat(count()).isZero();
+        assertThat(receipts()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void repeatingTheSameAudioAfterARefusalCanOnlyChangeThePreview(boolean keyed) throws Exception {
+        var model = mock(ChatClient.class);
+        var transcriber = mock(TranscriptionModel.class);
+        var speech = mock(TextToSpeechModel.class);
+        var provider = external(model, transcriber, speech);
+        byte[] bytes = {1, 2, 3};
+        var audio = new ByteArrayResource(bytes);
+        when(transcriber.transcribe(audio)).thenReturn("Não confirmar despesa de 10", CONFIRM);
+        String nonce = keyed ? key : null;
+        var first = provider.processVoice(owner, audio, idempotency.voice(owner, nonce, bytes), false);
+        var again = provider.processVoice(owner, audio, idempotency.voice(owner, nonce, bytes), false);
+        assertThat(first.preview().action()).isEqualTo(VoicePreview.Action.NONE);
+        assertThat(again.preview().action()).isEqualTo(VoicePreview.Action.CREATE);
+        assertThat(again.preview().amount()).isEqualTo("10.00");
+        verifyNoInteractions(model, speech);
+        assertThat(count()).isZero();
+        assertThat(receipts()).isZero();
+        assertThat(audits("SUCCESS")).isEqualTo(2);
+        assertThat(send("POST", TEXT, token, nonce, MESSAGE).statusCode()).isEqualTo(200);
         assertThat(count()).isOne();
+        assertThat(receipts()).isEqualTo(keyed ? 1 : 0);
+    }
+
+    @Test
+    void evenAnIncorrectlyBoundVoiceChannelCannotPerformMutations() {
+        var write = idempotency.bind(owner, Operation.ASSISTANT_VOICE, key, "audio");
+        assertThatThrownBy(() -> write.create(() -> { throw new AssertionError(); }))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> write.delete(UUID.randomUUID(), () -> { throw new AssertionError(); }))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(receipts()).isZero();
+    }
+
+    private int audits(String status) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ai_interactions WHERE owner_id = ? AND status = ?",
+                Integer.class, owner, status);
     }
 
     private OpenAiFinancialAssistant external(ChatClient client, TranscriptionModel transcriber,

@@ -3,6 +3,7 @@ package com.mauriciotaguchi.smartbudget.domain.model;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.Objects;
@@ -55,8 +56,13 @@ public final class FinancialTransaction {
         if (this.description.length() > 200 || this.category.length() > 80) {
             throw new IllegalArgumentException("Use até 200 caracteres na descrição e 80 na categoria.");
         }
-        this.occurredAt = occurredAt == null ? LocalDateTime.now() : occurredAt;
-        this.createdAt = createdAt == null ? LocalDateTime.now() : createdAt;
+        this.createdAt = createdAt == null ? utcNow() : createdAt;
+        this.occurredAt = occurredAt == null ? this.createdAt : occurredAt;
+    }
+
+    // Match the precision of TIMESTAMP(6) in the receipt and the ledger.
+    private static LocalDateTime utcNow() {
+        return LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
     }
 
     public static FinancialTransaction create(
@@ -65,8 +71,7 @@ public final class FinancialTransaction {
             String description,
             String category
     ) {
-        // Match TIMESTAMP(6) so a replay returns the same creation timestamp.
-        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        LocalDateTime now = utcNow();
         return new FinancialTransaction(
                 UUID.randomUUID(),
                 type,

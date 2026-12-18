@@ -20,6 +20,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,8 +60,8 @@ class OpenAiPrivacyTest {
     @ParameterizedTest
     @ValueSource(strings = {"Mostre meu extrato", "Liste minhas transações", "Quais os últimos lançamentos?"})
     void statementIsOnlyReturnedToTheAuthenticatedCaller(String query) {
-        when(list.execute(owner)).thenReturn(List.of(transaction));
-        var result = assistant.processText(owner, query);
+        when(list.execute(owner, 0, 50)).thenReturn(new ListTransactionsUseCase.Page(List.of(transaction), false));
+        var result = assistant.processText(owner, query, StubWrite.DIRECT);
         assertThat(result.answer()).contains(transaction.description());
         assertThat(result.mode()).isEqualTo("openai");
         verify(audit).success(owner, "TEXT");
@@ -71,10 +72,10 @@ class OpenAiPrivacyTest {
     void summaryPreviewsAndUnknownTextStayLocal() {
         when(summary.execute(owner)).thenReturn(new FinancialSummary(BigDecimal.ZERO, BigDecimal.TEN,
                 BigDecimal.TEN.negate(), 1));
-        assertThat(assistant.processText(owner, "Qual o saldo?").answer()).contains("saldo: R$ -10");
-        assertThat(assistant.processText(owner, "Despesa de 20 na categoria PARTICULAR").answer())
+        assertThat(assistant.processText(owner, "Qual o saldo?", StubWrite.DIRECT).answer()).contains("saldo: R$ -10");
+        assertThat(assistant.processText(owner, "Despesa de 20 na categoria PARTICULAR", StubWrite.DIRECT).answer())
                 .contains("Confirme antes de salvar");
-        assertThat(assistant.processText(owner, "Texto livre " + UUID.randomUUID()).answer()).contains("Não entendi");
+        assertThat(assistant.processText(owner, "Texto livre " + UUID.randomUUID(), StubWrite.DIRECT).answer()).contains("Não entendi");
         verifyNoInteractions(chat, transcriber, speech, list, create, delete);
     }
 
@@ -84,12 +85,40 @@ class OpenAiPrivacyTest {
         when(transcriber.transcribe(audio)).thenReturn("Extrato da conta particular");
         when(speech.call(anyString())).thenReturn(new byte[]{2});
 
-        var result = assistant.processVoice(owner, audio);
+        var result = assistant.processVoice(owner, audio, () -> false, true);
 
         assertThat(result.audio()).containsExactly(2);
-        verify(speech).call("Para consultar seu extrato, ver seu saldo ou revisar um lançamento, use o assistente de texto.");
+        assertThat(result.preview().guidance()).contains("CONFIRMAR", "texto")
+                .doesNotContain("particular");
+        verify(speech).call(result.preview().guidance());
         verifyNoMoreInteractions(speech);
         verifyNoInteractions(chat, list, summary, create, delete);
+    }
+
+    @Test
+    void previousVoiceReceiptsAreReadOnlyAndSkipTranscription() {
+        var result = assistant.processVoice(owner, new ByteArrayResource(new byte[]{1}), () -> true, false);
+        assertThat(result.preview().action()).isEqualTo(VoicePreview.Action.PREVIOUS);
+        assertThat(result.preview().readOnly()).isTrue();
+        assertThat(result.preview().transactionId()).isNull();
+        verifyNoInteractions(chat, transcriber, speech, list, summary, create, delete);
+    }
+
+    @Test
+    void anInterruptedProviderCannotRunALateWriteAfterFailure() {
+        var prompt = mock(ChatClient.ChatClientRequestSpec.class);
+        when(chat.prompt(anyString())).thenReturn(prompt);
+        var pending = new AtomicReference<FinancialTools>();
+        when(prompt.tools(any(FinancialTools.class))).thenAnswer(call -> {
+            pending.set(call.getArgument(0));
+            throw new IllegalStateException("synthetic disconnect");
+        });
+
+        assertThatThrownBy(() -> assistant.processText(owner, "Confirmar despesa de 10", StubWrite.DIRECT))
+                .isInstanceOf(AiProviderUnavailableException.class);
+        assertThatThrownBy(() -> pending.get().registerTransaction("EXPENSE", BigDecimal.TEN, true))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("já foi usado");
+        verifyNoInteractions(create, delete);
     }
 
     @Test
@@ -107,7 +136,7 @@ class OpenAiPrivacyTest {
         when(prompt.call()).thenReturn(response);
         when(response.content()).thenReturn("Texto externo");
 
-        var result = assistant.processText(owner, "Confirmar despesa de R$ 10,00 com café na categoria PARTICULAR");
+        var result = assistant.processText(owner, "Confirmar despesa de R$ 10,00 com café na categoria PARTICULAR", StubWrite.DIRECT);
 
         assertThat(result.answer()).isEqualTo("Transação registrada com sucesso.");
         verify(chat).prompt("CONFIRMAR EXPENSE 10.00");
@@ -121,7 +150,7 @@ class OpenAiPrivacyTest {
         when(create.execute(eq(owner), any())).thenThrow(new IllegalStateException(transaction.description()));
         var policy = new AiCommandPolicy();
         var tools = new FinancialToolsFactory(create, list, summary, delete)
-                .forOwner(owner, policy.confirmation("Confirmar despesa de 10"));
+                .forOwner(owner, policy.confirmation("Confirmar despesa de 10"), StubWrite.DIRECT);
         assertThatThrownBy(() -> tools.registerTransaction("EXPENSE", BigDecimal.TEN, true))
                 .hasMessage("Não foi possível concluir a operação.").hasNoCause();
     }
@@ -135,7 +164,7 @@ class OpenAiPrivacyTest {
         when(prompt.call()).thenReturn(response);
         when(response.content()).thenReturn("Transação registrada com sucesso.");
 
-        assertThatThrownBy(() -> assistant.processText(owner, "Confirmar despesa de 10"))
+        assertThatThrownBy(() -> assistant.processText(owner, "Confirmar despesa de 10", StubWrite.DIRECT))
                 .isInstanceOf(AiProviderUnavailableException.class);
         verify(audit).failure(owner, "TEXT");
         verifyNoInteractions(create, delete);

@@ -26,7 +26,7 @@ class FinancialToolsTest {
     private final UUID transaction = UUID.randomUUID();
 
     private FinancialTools forMessage(String message) {
-        return factory.forOwner(owner, new AiCommandPolicy().confirmation(message));
+        return factory.forOwner(owner, new AiCommandPolicy().confirmation(message), StubWrite.DIRECT);
     }
 
     @ParameterizedTest

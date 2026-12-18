@@ -38,7 +38,7 @@ class DemoFinancialAssistantTest {
     void savesTheEntireAmount(String input, BigDecimal expected) {
         when(create.execute(eq(owner), any())).thenReturn(new TransactionView(UUID.randomUUID(),
                 TransactionType.EXPENSE, expected, "Café", "ALIMENTACAO", LocalDateTime.now()));
-        assistant.processText(owner, "Confirmo: registrar despesa de " + input + " com café");
+        assistant.processText(owner, "Confirmo: registrar despesa de " + input + " com café", StubWrite.DIRECT);
         verify(create).execute(eq(owner), argThat(c -> c.amount().equals(expected)));
     }
 
@@ -52,7 +52,7 @@ class DemoFinancialAssistantTest {
     void explicitIncomeTypeTakesPrecedenceOverTheDescription(String message, BigDecimal expected) {
         when(create.execute(eq(owner), any())).thenReturn(new TransactionView(UUID.randomUUID(),
                 TransactionType.INCOME, expected, "Reembolso", "OUTROS", LocalDateTime.now()));
-        assistant.processText(owner, message);
+        assistant.processText(owner, message, StubWrite.DIRECT);
         verify(create).execute(eq(owner), argThat(c ->
                 c.type() == TransactionType.INCOME && c.amount().equals(expected)));
     }
@@ -61,7 +61,7 @@ class DemoFinancialAssistantTest {
     @ValueSource(strings = {"Ganho de 1.200", "Receita de 125 com reembolso de gastos",
             "Não confirmar ganho de 1.200", "Confirmar receita de 89,90?"})
     void incomePreviewsUseTheFirstWholeTypeWordWithoutSaving(String command) {
-        assertThat(assistant.processText(owner, command).answer()).contains("Confirme antes de salvar: receita");
+        assertThat(assistant.processText(owner, command, StubWrite.DIRECT).answer()).contains("Confirme antes de salvar: receita");
         verifyNoInteractions(create);
     }
 
@@ -69,7 +69,7 @@ class DemoFinancialAssistantTest {
     @ValueSource(strings = {"89,90..", "89,90. com mercado", "89,999", "1,200.50", "2.34,50", "1.2.3", "22..10", "0,00", "-2", "0.001",
             "1.200,501", "30 e 40", "30 e (40)", "35/90", "50abc", "100000000000000000", "R$ 9,0,0"})
     void rejectsAmbiguousOrInvalidAmounts(String input) {
-        assertThatThrownBy(() -> assistant.processText(owner, "CONFIRMAR despesa de " + input))
+        assertThatThrownBy(() -> assistant.processText(owner, "CONFIRMAR despesa de " + input, StubWrite.DIRECT))
                 .isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(create);
     }
@@ -83,7 +83,7 @@ class DemoFinancialAssistantTest {
             "Confirmar excluir despesa de 89,90", "Confirmo despesa de 89,90 talvez"
     })
     void uncertainRequestsCanOnlyGenerateAPreview(String command) {
-        assertThat(assistant.processText(owner, command).answer()).contains("Confirme antes de salvar");
+        assertThat(assistant.processText(owner, command, StubWrite.DIRECT).answer()).contains("Confirme antes de salvar");
         verifyNoInteractions(create);
     }
 
@@ -91,7 +91,7 @@ class DemoFinancialAssistantTest {
     @ValueSource(strings = {"Confirmar receita de 3 mil reais", "Confirmar despesa de 90 centavos",
             "Confirmar despesa de 10 dólares", "Despesa de 30 libras"})
     void ambiguousUnitsAreNotPresentedAsAnAmountInReais(String message) {
-        assertThat(assistant.processText(owner, message).answer())
+        assertThat(assistant.processText(owner, message, StubWrite.DIRECT).answer())
                 .contains("Nenhum lançamento foi feito").doesNotContain("R$");
         verifyNoInteractions(create);
     }

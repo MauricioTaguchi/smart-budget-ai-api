@@ -4,8 +4,8 @@
 # em SMART_BUDGET_USER_TOKEN. Nunca grave tokens neste arquivo.
 @baseUrl = http://127.0.0.1:8080
 
-### Probe público
-GET {{baseUrl}}/actuator/health
+### Aguarde o estado UP antes de enviar as demais requisições
+GET {{baseUrl}}/actuator/health/readiness
 
 ### Criar usuário: resposta contém o token somente nesta operação
 POST {{baseUrl}}/api/admin/principals
@@ -65,8 +65,8 @@ Content-Type: application/json
   "message": "Qual é o meu saldo atual?"
 }
 
-### Somente transações próprias
-GET {{baseUrl}}/api/transactions
+### Primeira página do extrato. Confira X-Has-Next antes de avançar.
+GET {{baseUrl}}/api/transactions?page=0&size=50
 Authorization: Bearer {{$processEnv SMART_BUDGET_USER_TOKEN}}
 
 ### Somente auditorias próprias

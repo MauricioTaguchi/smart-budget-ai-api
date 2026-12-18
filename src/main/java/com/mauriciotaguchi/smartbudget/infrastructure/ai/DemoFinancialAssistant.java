@@ -7,7 +7,6 @@ import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCa
 import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
 import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialWrite;
 import org.springframework.context.annotation.Profile;
-import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 
 import java.util.UUID;
@@ -40,7 +39,6 @@ public class DemoFinancialAssistant implements FinancialAssistant {
         Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
         try {
             String answer = write.previousAnswer().orElseGet(() -> interpret(ownerId, message, write));
-            auditService.success(ownerId, "TEXT");
             return new AssistantTextResult(message, answer, "demo");
         } catch (RuntimeException exception) {
             auditService.failure(ownerId, "TEXT");
@@ -48,20 +46,14 @@ public class DemoFinancialAssistant implements FinancialAssistant {
         }
     }
 
-    @Override
-    public AssistantVoiceResult processVoice(UUID ownerId, Resource audio, FinancialWrite write) {
-        Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
-        throw new AiProviderUnavailableException(
-                "O processamento de áudio exige o perfil openai e a variável OPENAI_API_KEY."
-        );
-    }
-
     private String interpret(UUID ownerId, String originalMessage, FinancialWrite write) {
         commandPolicy.validate(originalMessage);
 
         AiCommandPolicy.Confirmation confirmation = commandPolicy.confirmation(originalMessage);
         if (confirmation.type() == null) {
-            return queries.answer(ownerId, originalMessage, commandPolicy);
+            String answer = queries.answer(ownerId, originalMessage, commandPolicy);
+            auditService.success(ownerId, "TEXT");
+            return answer;
         }
 
         TransactionView saved = write.create(() -> createTransaction.execute(ownerId, confirmation.registration()));
