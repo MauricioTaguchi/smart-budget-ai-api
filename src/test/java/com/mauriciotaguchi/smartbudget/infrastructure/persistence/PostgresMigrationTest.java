@@ -1,5 +1,10 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.persistence;
 
+import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
+import com.mauriciotaguchi.smartbudget.infrastructure.ai.AiAuditService;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency;
+import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
+import com.mauriciotaguchi.smartbudget.infrastructure.security.PrincipalRole;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
@@ -7,17 +12,26 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 @EnabledIfEnvironmentVariable(named = "TEST_POSTGRES_URL", matches = ".+")
 class PostgresMigrationTest {
@@ -66,6 +80,53 @@ class PostgresMigrationTest {
         assertThat(count("SELECT COUNT(*) FROM auth_administration_lock WHERE id = 1")).isOne();
         assertThat(count("SELECT COUNT(*) FROM financial_transactions")).isZero();
         assertThat(count("SELECT COUNT(*) FROM ai_interactions")).isZero();
+    }
+
+    @Test
+    void receiptUsesTheDatabaseClockAfterTheWriteEvenInAnOlderTransaction() {
+        configuration().load().migrate();
+        var dataSource = new SingleConnectionDataSource(connection, true);
+        var jdbc = new JdbcTemplate(dataSource);
+        var manager = new DataSourceTransactionManager(dataSource);
+        var service = new FinancialIdempotency(jdbc, mock(TransactionRepository.class), manager, mock(AiAuditService.class));
+        UUID owner = UUID.randomUUID();
+        UUID id = UUID.randomUUID();
+        UUID nextId = UUID.randomUUID();
+        var actor = new AuthenticatedPrincipal(owner, "owner", PrincipalRole.USER, "a".repeat(64));
+        jdbc.update("""
+                INSERT INTO auth_principals (id, username, role, active, token_hash, created_at)
+                VALUES (?, 'owner', 'USER', TRUE, ?, CURRENT_TIMESTAMP)
+                """, owner, actor.credentialHash());
+        jdbc.update("""
+                INSERT INTO financial_transactions
+                    (id, owner_id, type, transaction_amount, description, category, occurred_at, created_at)
+                VALUES (?, ?, 'EXPENSE', 12.34, 'First', 'TEST', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                       (?, ?, 'EXPENSE', 56.78, 'Second', 'TEST', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """, id, owner, nextId, owner);
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new UsernamePasswordAuthenticationToken(actor, null, List.of()));
+        SecurityContextHolder.setContext(context);
+        try {
+            var write = service.bind(owner, FinancialIdempotency.Operation.DELETE, "retry", id.toString());
+            new TransactionTemplate(manager).executeWithoutResult(status -> {
+                // PostgreSQL freezes CURRENT_TIMESTAMP at the start of this outer transaction.
+                var beforeWrite = jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
+                write.delete(id, () -> assertThat(jdbc.update(
+                        "DELETE FROM financial_transactions WHERE id = ? AND owner_id = ?", id, owner)).isOne());
+                var expires = jdbc.queryForObject("SELECT expires_at FROM financial_idempotency", OffsetDateTime.class);
+                var afterWrite = jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
+                assertThat(expires).isBetween(beforeWrite.plusHours(24), afterWrite.plusHours(24));
+                jdbc.update("UPDATE financial_idempotency SET expires_at = clock_timestamp()");
+                assertThat(write.previousAnswer()).isEmpty();
+                var next = service.bind(owner, FinancialIdempotency.Operation.DELETE, "retry", nextId.toString());
+                next.delete(nextId, () -> assertThat(jdbc.update(
+                        "DELETE FROM financial_transactions WHERE id = ? AND owner_id = ?", nextId, owner)).isOne());
+                assertThat(jdbc.queryForObject("SELECT resource_id FROM financial_idempotency", UUID.class))
+                        .isEqualTo(nextId);
+            });
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test

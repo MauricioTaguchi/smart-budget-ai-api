@@ -79,6 +79,34 @@ class OpenAiPrivacyTest {
         verifyNoInteractions(chat, transcriber, speech, list, create, delete);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"EXTRATO", "SALDO", "HISTÓRICO", "SALDO_2026", "EXTRATO-MENSAL"})
+    void categoryNamesNeverTriggerFinancialReads(String category) {
+        String message = "Despesa de 10 na categoria " + category;
+        assertThat(assistant.processText(owner, message, StubWrite.DIRECT).answer())
+                .contains("Confirme antes de salvar", "R$ 10.00", category);
+        assertThat(assistant.processText(owner, message + " se eu decidir", StubWrite.DIRECT).answer())
+                .contains("Nenhum lançamento foi feito");
+        verifyNoInteractions(list, summary, create, delete, chat, transcriber, speech);
+    }
+
+    @Test
+    void voiceAndTextPreviewsUseTheSameNormalizedCategoryAsTheLedger() {
+        String command = "Despesa de 10 na categoria " + "ß".repeat(40);
+        assertThat(assistant.processText(owner, command, StubWrite.DIRECT).answer()).contains("S".repeat(80));
+        assertThat(VoicePreview.from(new AiCommandPolicy(), command).category()).isEqualTo("S".repeat(80));
+        verifyNoInteractions(list, summary, create, delete, chat, transcriber, speech);
+    }
+
+    @Test
+    void categoryMarkerUsesTheGrammarNormalizationWithoutRemovingValueAccents() {
+        String prefix = "Despesa de 10 na categoría\u00a0";
+        assertThat(assistant.processText(owner, prefix + "café.", StubWrite.DIRECT).answer()).contains("CAFÉ");
+        assertThatThrownBy(() -> assistant.processText(owner, "Confirmo " + prefix + "ß".repeat(41), StubWrite.DIRECT))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("80");
+        verifyNoInteractions(list, summary, create, delete, chat, transcriber, speech);
+    }
+
     @Test
     void voiceQueryNeverSendsAStatementOrTranscriptToSpeechOrChat() {
         var audio = new ByteArrayResource(new byte[]{1});

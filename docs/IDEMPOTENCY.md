@@ -66,4 +66,6 @@ Com ou sem chave, a aplicação verifica a conta ativa e a credencial original d
 
 Registros expirados deixam de proteger o reenvio imediatamente. A API remove a linha expirada durante o próximo uso da chave e realiza uma limpeza geral a cada hora enquanto estiver em execução. A limpeza preserva o extrato. Excluir o titular no banco remove as referências de idempotência por chave estrangeira. Revogar uma credencial não exclui o titular.
 
-Para verificar concorrência, erros, reenvio e expiração com H2 e um provedor simulado, execute `mvn -Dtest=FinancialIdempotencyTest,ExternalAssistantHttpTest test`.
+O prazo de 24 horas começa quando o servidor registra o resultado da operação. O tempo na fila pelo bloqueio da conta não reduz esse prazo. No PostgreSQL, todas as instâncias consultam o relógio do banco após o bloqueio e no momento de gravar o recibo. No H2 local, o banco e a aplicação compartilham o relógio da máquina.
+
+Para verificar concorrência, erros, reenvio e expiração com H2 e um provedor simulado, execute `./mvnw -Dtest=FinancialIdempotencyTest,ExternalAssistantHttpTest test`. O teste `PostgresMigrationTest` também verifica o vencimento e a reutilização da chave em uma transação que já estava aberta.

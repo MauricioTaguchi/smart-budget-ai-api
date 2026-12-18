@@ -122,6 +122,35 @@ class ExternalAssistantHttpTest {
         assertState(0, 0, 4);
     }
 
+    @Test
+    void invalidCategoryCannotProduceAPreviewOrSendTheAmountToChat() throws Exception {
+        for (String category : new String[]{"A".repeat(81), "ß".repeat(41), "EXTRATO" + "X".repeat(80)}) {
+            String command = "Despesa de 10 na categoria " + category;
+            assertThat(send(text(command, key)).statusCode()).isEqualTo(400);
+            assertThat(send(text("CONFIRMAR " + command, key)).statusCode()).isEqualTo(400);
+            when(transcription.transcribe(any(Resource.class))).thenReturn(command);
+            assertThat(send(audio("/assistant/voice/preview", token)).statusCode()).isEqualTo(400);
+        }
+        verifyNoInteractions(chat, speech);
+        assertState(0, 0, 0);
+    }
+
+    @Test
+    void directCreationRejectsInvisibleFieldsAndEmbeddedNullsBeforeWriting() throws Exception {
+        String template = """
+                {"type":"EXPENSE","amount":10,"category":"%s","description":"%s"}
+                """;
+        for (String invalid : new String[]{"\\u00a0\\u202f", "A\\u0000B"}) {
+            for (String body : new String[]{template.formatted(invalid, "B"), template.formatted("A", invalid)}) {
+                var post = request("/transactions", token, key).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                assertThat(send(post).statusCode()).isEqualTo(400);
+            }
+        }
+        verifyNoInteractions(chat, speech, transcription);
+        assertState(0, 0, 0);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void bothMutationsRollBackOnAuditFailureAndCanBeRetried(boolean keyed) throws Exception {

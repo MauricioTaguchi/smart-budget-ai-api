@@ -63,11 +63,15 @@ A primeira consulta deve indicar zero lançamentos. Na segunda, confira `transac
 
 Comece com `CONFIRMAR` ou `CONFIRMO`, indique o tipo e escreva um único valor numérico em reais. Para escolher a categoria, use uma palavra, como em `Confirmar despesa de R$ 89,90 na categoria ALIMENTAÇÃO`. Para nomes compostos, use hífen ou sublinhado. O assistente aceita até duas casas decimais e trata espaços comuns e inseparáveis da mesma forma.
 
+A categoria pode ter até 80 caracteres após a conversão para maiúsculas. A mesma regra vale para as prévias por texto e voz. Em `Despesa de 10 na categoria EXTRATO`, a palavra `EXTRATO` identifica a categoria e o assistente mostra apenas a prévia.
+
 Condições, desistências, outras moedas, multiplicadores e texto livre depois da instrução impedem a gravação. A auditoria registra o evento de uma prévia sem guardar o texto ou alterar o extrato.
 
 **Para repetir uma operação após falha de rede**, envie `Idempotency-Key` desde a primeira tentativa. Gere um UUID por operação e reutilize a mesma chave, conta, rota e conteúdo por até 24 horas. O servidor aplica a mudança financeira uma só vez, mesmo com pedidos simultâneos. Sem a chave, o reenvio pode duplicar o lançamento. Consulte [exemplos e respostas de conflito](docs/IDEMPOTENCY.md).
 
 No modo local, a exclusão está disponível pela rota HTTP. No perfil `openai`, a ferramenta de exclusão exige `CONFIRMAR excluir <UUID>`. As rotas diretas de criação e exclusão usam a autenticação da API e dispensam a confirmação por texto. Leia [como o servidor confere cada operação](docs/ARQUITETURA.md).
+
+Em `POST /api/transactions`, envie `amount` como número JSON, por exemplo `89.90`, sem aspas. Descrição e categoria precisam de conteúdo visível e não podem conter caracteres de controle. A API recusa números e booleanos em campos de texto, inclusive em `username` e `message`.
 
 Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para centavos com `HALF_UP` e aceita até 17 dígitos inteiros depois do arredondamento. A descrição admite 200 caracteres e a categoria, 80, após remover espaços nas pontas e converter a categoria em maiúsculas. Exceder esses limites retorna HTTP 400 antes da gravação.
 

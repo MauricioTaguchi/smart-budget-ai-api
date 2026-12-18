@@ -1,6 +1,7 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.ai;
 
 import com.mauriciotaguchi.smartbudget.application.dto.CreateTransactionCommand;
+import com.mauriciotaguchi.smartbudget.domain.model.FinancialTransaction;
 import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
 import org.springframework.stereotype.Component;
 
@@ -15,10 +16,7 @@ import java.util.regex.Pattern;
 @Component
 public class AiCommandPolicy {
 
-    private static final Pattern CATEGORY_PATTERN = Pattern.compile(
-            "categoria\\h+([\\p{L}\\p{M}\\d_-]+)",
-            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
-    );
+    private static final Pattern CATEGORY_PATTERN = Pattern.compile("\\bcategoria\\h+[\\p{L}\\d_-]+");
 
     private static final Pattern PREFIX = Pattern.compile("^(?:confirmar|confirmo)(?:\\h*:\\h*|\\h+)");
     // Optional details are bounded. Arbitrary trailing prose cannot authorize a write.
@@ -50,6 +48,9 @@ public class AiCommandPolicy {
         }
         if (message.length() > MAX_MESSAGE_LENGTH) {
             throw new IllegalArgumentException("O comando excede o limite de 2.000 caracteres.");
+        }
+        if (message.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("O comando contém um caractere inválido.");
         }
 
         String normalized = normalize(message);
@@ -85,13 +86,20 @@ public class AiCommandPolicy {
                 Reais.parse(registration.group("amount")), extractCategory(message), null);
     }
 
-    String extractCategory(String originalMessage) {
-        Matcher matcher = CATEGORY_PATTERN.matcher(originalMessage);
-        if (matcher.find()) {
-            return matcher.group(1);
-        }
+    static String normalizedIntent(String message) {
+        // A category such as SALDO or EXTRATO is data, including in an incomplete command.
+        return CATEGORY_PATTERN.matcher(normalize(message)).replaceAll("");
+    }
 
+    String extractCategory(String originalMessage) {
         String normalized = normalize(originalMessage);
+        if (CATEGORY_PATTERN.matcher(normalized).find()) {
+            // The full grammar puts a custom category last. Detect its marker as the grammar
+            // does, but keep the original accents and length of the value for validation.
+            String command = Reais.normalizeSpacing(originalMessage);
+            String category = command.substring(command.lastIndexOf(' ') + 1).replaceFirst("[.!]$", "");
+            return FinancialTransaction.normalizeCategory(category);
+        }
 
         if (containsAny(normalized, "mercado", "supermercado", "restaurante", "comida", "cafe")) {
             return "ALIMENTACAO";
