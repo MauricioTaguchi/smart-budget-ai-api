@@ -13,3 +13,7 @@ data/
 *.log
 .DS_Store
 resposta.mp3
+__pycache__/
+*.dump
+*.mv.db
+*.trace.db

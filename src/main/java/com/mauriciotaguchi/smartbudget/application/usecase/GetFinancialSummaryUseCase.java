@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.UUID;
 import java.util.Objects;
 
@@ -16,6 +17,13 @@ public class GetFinancialSummaryUseCase {
 
     public GetFinancialSummaryUseCase(TransactionRepository repository) {
         this.repository = repository;
+    }
+
+    @Transactional(readOnly = true)
+    public BigDecimal expenses(UUID ownerId, LocalDate startInclusive, LocalDate endExclusive) {
+        Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
+        if (!startInclusive.isBefore(endExclusive)) throw new IllegalArgumentException("Período inválido.");
+        return repository.sumExpensesByOwnerId(ownerId, startInclusive.atStartOfDay(), endExclusive.atStartOfDay());
     }
 
     @Transactional(readOnly = true)

@@ -28,6 +28,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -73,6 +75,7 @@ class FinancialIdempotencyTest {
     }
 
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private PlatformTransactionManager transactions;
     @Autowired private FinancialIdempotency idempotency;
     @Autowired private CreateTransactionUseCase create;
     @Autowired private FinancialToolsFactory factory;
@@ -246,6 +249,36 @@ class FinancialIdempotencyTest {
         assertThat(CLIENT.send(duplicate, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(400);
         assertThat(count()).isZero();
         assertThat(receipts()).isZero();
+    }
+
+    @Test
+    void replayKeepsTheReceiptLockedUntilTheTransactionEnds() {
+        var write = idempotency.bind(owner, Operation.CREATE, key, "expense");
+        var command = new CreateTransactionCommand(TransactionType.EXPENSE, BigDecimal.TEN, "Test", "TEST");
+        var original = write.create(() -> create.execute(owner, command));
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            assertThat(write.create(() -> { throw new AssertionError("duplicate"); })).isEqualTo(original);
+            // Probe with a second connection, without relying on scheduler timing or sleeps.
+            var unlocked = CompletableFuture.supplyAsync(() -> jdbc.queryForList("""
+                    SELECT resource_id FROM financial_idempotency WHERE owner_id = ? FOR UPDATE SKIP LOCKED
+                    """, UUID.class, owner)).orTimeout(5, TimeUnit.SECONDS).join();
+            assertThat(unlocked).isEmpty();
+        });
+        assertThat(receipts()).isOne();
+        assertThat(count()).isOne();
+    }
+
+    @Test
+    void purgeAndConcurrentRetriesAfterExpiryCreateJustOneNewResource() throws Exception {
+        assertThat(send("POST", CREATE, token, key, EXPENSE).statusCode()).isEqualTo(201);
+        expire();
+        var cleanup = CompletableFuture.runAsync(idempotency::purgeExpired);
+        var replies = parallel(CREATE, EXPENSE.replace("Coffee", "Tea"));
+        cleanup.get(10, TimeUnit.SECONDS);
+        assertThat(replies).extracting(HttpResponse::statusCode).containsOnly(201);
+        assertThat(replies).extracting(HttpResponse::body).containsOnly(replies.get(0).body());
+        assertThat(count()).isEqualTo(2);
+        assertThat(receipts()).isOne();
     }
 
     @Test

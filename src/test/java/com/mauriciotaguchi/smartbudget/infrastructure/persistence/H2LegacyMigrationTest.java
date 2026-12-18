@@ -37,6 +37,17 @@ class H2LegacyMigrationTest {
     }
 
     @Test
+    void v4PendingAndUnassignedReviewsSurviveUpgradeAndRestart() throws Exception {
+        String url = "jdbc:h2:mem:erasure_" + UUID.randomUUID();
+        try (var connection = DriverManager.getConnection(url, "sa", "")) {
+            var datasource = new SingleConnectionDataSource(connection, true);
+            Flyway.configure().dataSource(datasource).target("4").load().migrate();
+            PrivacyMigrationChecks.verifyV4(connection, () -> Flyway.configure().dataSource(datasource).load().migrate());
+            assertThat(Flyway.configure().dataSource(datasource).load().migrate().migrationsExecuted).isZero();
+        }
+    }
+
+    @Test
     void ownedV2HistoryStaysQuarantinedAndPurgeRespectsOpenRequests() throws Exception {
         String url = "jdbc:h2:mem:owned_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
         try (var connection = DriverManager.getConnection(url, "sa", "")) {
@@ -69,7 +80,7 @@ class H2LegacyMigrationTest {
             migration.baseline();
             migration.migrate();
             migration.validate();
-            assertThat(migration.info().current().getVersion().getVersion()).isEqualTo("4");
+            assertThat(migration.info().current().getVersion().getVersion()).isEqualTo("5");
             assertThat(migration.migrate().migrationsExecuted).isZero();
             try (var rows = statement.executeQuery("SELECT COUNT(*) FROM ai_interactions")) {
                 rows.next();

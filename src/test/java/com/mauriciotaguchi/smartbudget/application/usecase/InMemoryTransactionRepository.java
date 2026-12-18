@@ -6,6 +6,7 @@ import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
 import com.mauriciotaguchi.smartbudget.domain.repository.TransactionTotal;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -29,7 +30,25 @@ class InMemoryTransactionRepository implements TransactionRepository {
 
     @Override
     public StatementPage findPageByOwnerId(UUID ownerId, int page, int size) {
-        var rows = findAllByOwnerId(ownerId).stream()
+        return page(findAllByOwnerId(ownerId), page, size);
+    }
+
+    @Override
+    public StatementPage findExpensePageByOwnerId(UUID ownerId, int page, int size) {
+        return page(findAllByOwnerId(ownerId).stream()
+                .filter(row -> row.getType() == TransactionType.EXPENSE).toList(), page, size);
+    }
+
+    @Override
+    public BigDecimal sumExpensesByOwnerId(UUID ownerId, LocalDateTime startInclusive, LocalDateTime endExclusive) {
+        return findAllByOwnerId(ownerId).stream()
+                .filter(row -> row.getType() == TransactionType.EXPENSE)
+                .filter(row -> !row.getOccurredAt().isBefore(startInclusive) && row.getOccurredAt().isBefore(endExclusive))
+                .map(FinancialTransaction::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private StatementPage page(List<FinancialTransaction> transactions, int page, int size) {
+        var rows = transactions.stream()
                 .sorted(Comparator.comparing(FinancialTransaction::getOccurredAt)
                         .thenComparing(row -> row.getId().toString()).reversed())
                 .skip((long) page * size)

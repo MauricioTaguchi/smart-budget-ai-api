@@ -298,6 +298,79 @@ class PrincipalSecurityHttpIntegrationTest {
         assertThat(summary.balance()).isZero();
     }
 
+    @Test
+    void recentExpensesAreFilteredBeforePagingAndNavigationKeepsTheOwnerAndType() throws Exception {
+        Principal owner = newPrincipal("USER");
+        Principal other = newPrincipal("USER");
+        LocalDateTime start = LocalDateTime.of(2025, 2, 1, 0, 0);
+        insertEntry(owner, "EXPENSE", "8.45", "primeira-despesa", start);
+        for (int i = 1; i <= 51; i++) {
+            insertEntry(owner, "INCOME", "99.00", "receita-" + i, start.plusDays(i));
+        }
+        insertEntry(other, "EXPENSE", "404.00", "outra-conta", start.plusDays(52));
+        insertEntry(null, "EXPENSE", "410.00", "sem-titular", start.plusDays(53));
+
+        for (String question : List.of("Últimos gastos", "Gastos recentes", "Quais são os meus últimos gastos?")) {
+            assertThat(answer(owner, question)).contains("primeira-despesa", "8.45")
+                    .doesNotContain("receita-", "outra-conta", "sem-titular", "página 2");
+        }
+
+        for (int i = 1; i <= 50; i++) {
+            insertEntry(owner, "EXPENSE", "0.01", "despesa-" + i, start.plusHours(i));
+        }
+        assertThat(answer(owner, "Últimas despesas")).contains("despesa-50", "Gastos recentes página 2")
+                .doesNotContain("primeira-despesa", "receita-", "outra-conta", "sem-titular", "/api/transactions");
+        assertThat(answer(owner, "Gastos recentes página 2")).contains("primeira-despesa")
+                .doesNotContain("despesa-50", "receita-", "outra-conta", "sem-titular", "página 3");
+        assertThat(answer(owner, "Gastos recentes página 3")).contains("Nenhuma despesa");
+        assertThat(answer(other, "Gastos recentes")).contains("outra-conta").doesNotContain("primeira-despesa");
+    }
+
+    @Test
+    void datedSpendingIncludesOnlyOwnerExpensesInTheRequestedUtcCalendarPeriod() throws Exception {
+        Principal owner = newPrincipal("USER");
+        Principal other = newPrincipal("USER");
+        LocalDateTime first = LocalDateTime.of(2024, 2, 1, 0, 0);
+        LocalDateTime next = first.plusMonths(1);
+        insertEntry(owner, "EXPENSE", "16.00", "antes", first.minusNanos(1_000));
+        insertEntry(owner, "EXPENSE", "1.11", "inicio", first);
+        insertEntry(owner, "EXPENSE", "2.22", "ultimo", next.minusNanos(1_000));
+        insertEntry(owner, "EXPENSE", "32.00", "depois", next);
+        insertEntry(owner, "INCOME", "128.00", "entrada", first);
+        insertEntry(other, "EXPENSE", "64.00", "outra-conta", first);
+        insertEntry(null, "EXPENSE", "256.00", "sem-titular", first);
+
+        assertThat(answer(owner, "Quanto gastei em 02/2024?")).contains("01/02/2024 a 29/02/2024", "UTC", "R$ 3.33");
+        assertThat(answer(owner, "Quanto gastei em 2024-02-29?")).contains("R$ 2.22");
+        assertThat(answer(owner, "Quanto gastei em 01/03/2024?")).contains("R$ 32.00");
+        assertThat(answer(owner, "Quanto gastei em 02/03/2024?")).contains("R$ 0.00");
+        assertThat(answer(other, "Quanto gastei em 2024-02?")).contains("R$ 64.00");
+        assertThat(answer(owner, "Quanto gastei?")).contains("todo o histórico", "R$ 51.33");
+        assertThat(answer(owner, "Quanto gastei esta semana?")).contains("filtro ou período").doesNotContain("R$");
+        var response = request("GET", "/api/transactions/summary", owner.token(), null);
+        assertStatus(response, 200);
+        var summary = JsonMapper.builder().build().readValue(response.body(), FinancialSummary.class);
+        assertThat(summary.transactionCount()).isEqualTo(5L);
+        assertThat(summary.totalIncome()).isEqualByComparingTo("128.00");
+        assertThat(summary.totalExpense()).isEqualByComparingTo("51.33");
+    }
+
+    private void insertEntry(Principal owner, String type, String amount, String description, LocalDateTime occurredAt) {
+        jdbc.update("""
+                INSERT INTO financial_transactions
+                  (id, owner_id, type, transaction_amount, description, category, occurred_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 'TEST', ?, CURRENT_TIMESTAMP)
+                """, UUID.randomUUID(), owner == null ? null : UUID.fromString(owner.id()), type,
+                new BigDecimal(amount), description, occurredAt);
+    }
+
+    private String answer(Principal owner, String message) throws Exception {
+        var response = request("POST", "/api/assistant/text", owner.token(),
+                JsonMapper.builder().build().writeValueAsString(Map.of("message", message)));
+        assertStatus(response, 200);
+        return string(response, "$.answer");
+    }
+
     private static void assertPage(HttpResponse<String> response, int page, int size, boolean hasNext, int rows) {
         assertStatus(response, 200);
         assertThat(response.headers().firstValue("X-Page")).contains(Integer.toString(page));
@@ -510,7 +583,9 @@ class PrincipalSecurityHttpIntegrationTest {
         assertThat(string(first, "$.operations[0].resourceId")).isEqualTo(transaction);
         assertThat(number(first, "$.audits.length()").intValue()).isEqualTo(100);
         assertThat((boolean) JsonPath.read(first.body(), "$.hasNext")).isTrue();
-        var second = request("GET", path + "?page=1", user.token(), null);
+        var second = requestWithHeaders("GET", path + "?page=1", null, Map.of(
+                "Authorization", "Bearer " + user.token(),
+                "X-Export-Snapshot", first.headers().firstValue("X-Export-Snapshot").orElseThrow()));
         assertStatus(second, 200);
         assertThat(number(second, "$.audits.length()").intValue()).isEqualTo(1);
         assertThat(number(second, "$.audits[0].id").longValue())

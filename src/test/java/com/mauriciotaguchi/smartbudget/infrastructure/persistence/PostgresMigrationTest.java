@@ -75,7 +75,7 @@ class PostgresMigrationTest {
         flyway.migrate();
         flyway.validate();
 
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("5");
         assertThat(count("SELECT COUNT(*) FROM auth_principals")).isZero();
         assertThat(count("SELECT COUNT(*) FROM auth_administration_lock WHERE id = 1")).isOne();
         assertThat(count("SELECT COUNT(*) FROM financial_transactions")).isZero();
@@ -176,6 +176,13 @@ class PostgresMigrationTest {
                 .isInstanceOf(SQLException.class);
         assertThatThrownBy(() -> execute("UPDATE ai_interactions_legacy SET owner_id = '" + unrelatedOwner + "'"))
                 .isInstanceOf(SQLException.class);
+    }
+
+    @Test
+    void v4PendingAndUnassignedReviewsSurviveUpgradeAndRestart() {
+        configuration().target("4").load().migrate();
+        PrivacyMigrationChecks.verifyV4(connection, () -> configuration().load().migrate());
+        assertThat(configuration().load().migrate().migrationsExecuted).isZero();
     }
 
     @Test
