@@ -46,18 +46,35 @@ public final class FinancialTransaction {
             throw new IllegalArgumentException("A descrição é obrigatória.");
         }
 
-        if (category == null || category.isBlank()) {
-            throw new IllegalArgumentException("A categoria é obrigatória.");
-        }
-
         this.amount = amount.setScale(2, RoundingMode.HALF_UP);
         this.description = description.trim();
-        this.category = category.trim().toUpperCase(Locale.ROOT);
-        if (this.description.length() > 200 || this.category.length() > 80) {
-            throw new IllegalArgumentException("Use até 200 caracteres na descrição e 80 na categoria.");
+        this.category = normalizeCategory(category);
+        if (this.description.length() > 200) {
+            throw new IllegalArgumentException("Use até 200 caracteres na descrição.");
         }
         this.createdAt = createdAt == null ? utcNow() : createdAt;
         this.occurredAt = occurredAt == null ? this.createdAt : occurredAt;
+    }
+
+    /** Use the same limit after case conversion for previews and persisted entries. */
+    public static String normalizeCategory(String category) {
+        if (category == null || category.isBlank()) {
+            throw new IllegalArgumentException("A categoria é obrigatória.");
+        }
+        String normalized = category.trim().toUpperCase(Locale.ROOT);
+        if (normalized.length() > 80) {
+            throw new IllegalArgumentException("Use até 80 caracteres na categoria.");
+        }
+        return normalized;
+    }
+
+    // Only new entries use this stricter rule. Earlier records must remain readable.
+    private static void validateNewText(String text) {
+        if (text != null && (text.codePoints().anyMatch(Character::isISOControl)
+                || text.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c)
+                        || Character.getType(c) == Character.FORMAT))) {
+            throw new IllegalArgumentException("Descrição e categoria devem conter texto válido.");
+        }
     }
 
     // Match the precision of TIMESTAMP(6) in the receipt and the ledger.
@@ -71,6 +88,8 @@ public final class FinancialTransaction {
             String description,
             String category
     ) {
+        validateNewText(description);
+        validateNewText(category);
         LocalDateTime now = utcNow();
         return new FinancialTransaction(
                 UUID.randomUUID(),

@@ -19,6 +19,8 @@
 
     <properties>
         <java.version>17</java.version>
+        <!-- Boot 4.2 manages Flyway 12, which only verifies H2 through 2.3.232. -->
+        <flyway.version>13.15.0</flyway.version>
         <spring-ai.version>2.1.0</spring-ai.version>
         <maven.compiler.parameters>true</maven.compiler.parameters>
     </properties>

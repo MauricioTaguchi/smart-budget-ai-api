@@ -103,6 +103,42 @@ class PrincipalSecurityHttpIntegrationTest {
     }
 
     @Test
+    void purchaseFieldsRequireTheirDeclaredJsonTypes() throws Exception {
+        Principal user = newPrincipal("USER");
+        String transaction = """
+                {"type":"EXPENSE","description":%s,"category":%s,"amount":%s}
+                """;
+        String path = "/api/transactions";
+        for (String scalar : List.of("123", "12.5", "true")) {
+            assertStatus(request("POST", path, user.token(), transaction.formatted(scalar, "\"TEST\"", 10)), 400);
+            assertStatus(request("POST", path, user.token(), transaction.formatted("\"test\"", scalar, 10)), 400);
+            assertStatus(request("POST", "/api/assistant/text", user.token(), "{\"message\":" + scalar + "}"), 400);
+        }
+        for (String amount : List.of("\"10\"", "\"10.25\"", "true")) {
+            assertStatus(request("POST", path, user.token(), transaction.formatted("\"test\"", "\"TEST\"", amount)), 400);
+        }
+        assertThat(array(request("GET", path, user.token(), null))).isEmpty();
+        assertThat(array(request("GET", "/api/audits", user.token(), null))).isEmpty();
+        createTransaction(user.token(), "EXPENSE", "10", "test");
+        createTransaction(user.token(), "EXPENSE", "10.25", "test");
+        assertThat(array(request("GET", path, user.token(), null))).hasSize(2);
+    }
+
+    @Test
+    void usernamesMustBeJsonStrings() throws Exception {
+        String count = "SELECT COUNT(*) FROM auth_principals";
+        long before = jdbc.queryForObject(count, Long.class);
+        for (String scalar : List.of("123", "12.5", "true")) {
+            String body = """
+                    {"username":%s,"role":"USER"}
+                    """.formatted(scalar);
+            // A regression would put a freshly issued credential in the response body.
+            assertThat(request("POST", "/api/admin/principals", ADMIN_TOKEN, body).statusCode()).isEqualTo(400);
+        }
+        assertThat(jdbc.queryForObject(count, Long.class)).isEqualTo(before);
+    }
+
+    @Test
     void jsonRequestsCannotSupplyOwnershipOrChangeIdentity() throws Exception {
         Principal user = newPrincipal("USER");
         Principal other = newPrincipal("USER");

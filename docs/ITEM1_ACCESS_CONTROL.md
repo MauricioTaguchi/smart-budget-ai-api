@@ -49,11 +49,13 @@ O papel de administrador controla identidades e credenciais. Ele não confere ac
 
 Clientes devem enviar somente os campos previstos em cada corpo JSON. Propriedades extras, incluindo `ownerId` e `owner_id`, resultam em HTTP 400 antes de gravar a transação ou processar a mensagem do assistente. Na atualização de clientes antigos, remova campos adicionais e continue enviando a credencial no cabeçalho `Authorization`.
 
-A console H2 fica desabilitada. Caminhos fora de `/api/**` e dos endpoints Actuator permitidos são negados. A mesma política se aplica a todos os perfis. A API sempre exige autenticação.
+O console H2 fica desabilitado. Caminhos fora de `/api/**` e dos endpoints Actuator permitidos são negados. A mesma política se aplica a todos os perfis. A API sempre exige autenticação.
 
 ## Migração sem atribuir titular por inferência
 
 O Flyway executa as migrações versionadas de `src/main/resources/db/migration`. A versão 1 representa o esquema legado. A versão 2 acrescenta identidade e vínculos de proprietário, a 3 registra a idempotência e a 4 separa o acervo antigo de auditoria e cria os pedidos de eliminação. Hibernate valida o resultado, sem atualizar tabelas automaticamente. `baselineOnMigrate` permanece desabilitado.
+
+O projeto usa Flyway 13.15.0 com H2 2.5.252 e mantém o módulo PostgreSQL na mesma versão do Flyway. A inicialização falha se o diretório de migrações estiver ausente ou se um script tiver nome inválido. `H2LegacyMigrationTest` verifica a compatibilidade com o H2, a recusa de um histórico com checksum alterado e a reinicialização sem repetir migrações.
 
 ### Banco vazio
 

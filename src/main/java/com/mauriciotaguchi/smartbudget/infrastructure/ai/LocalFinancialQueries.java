@@ -13,7 +13,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static com.mauriciotaguchi.smartbudget.infrastructure.ai.AiCommandPolicy.containsAny;
-import static com.mauriciotaguchi.smartbudget.infrastructure.ai.AiCommandPolicy.normalize;
+import static com.mauriciotaguchi.smartbudget.infrastructure.ai.AiCommandPolicy.normalizedIntent;
 
 /** Only authenticated callers receive these replies. Never attach this reader to a model. */
 final class LocalFinancialQueries {
@@ -32,7 +32,7 @@ final class LocalFinancialQueries {
     }
 
     String answer(UUID ownerId, String originalMessage, AiCommandPolicy commandPolicy) {
-        String message = normalize(originalMessage);
+        String message = normalizedIntent(originalMessage);
 
         if (containsAny(message, "saldo", "resumo", "quanto tenho", "quanto gastei")) {
             return formatSummary(getSummary.execute(ownerId));

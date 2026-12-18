@@ -35,6 +35,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -148,6 +150,19 @@ class FinancialIdempotencyTest {
         assertThat(receipts()).isZero();
         assertThat(send("DELETE", CREATE + "/" + id, newToken, keyed ? key : null, null).statusCode()).isEqualTo(204);
         assertThat(count()).isZero();
+    }
+
+    @Test
+    void receiptCoversTheFullDayAfterCreationAndReplayDoesNotExtendIt() {
+        var write = idempotency.bind(owner, Operation.CREATE, key, "expense");
+        var command = new CreateTransactionCommand(TransactionType.EXPENSE, BigDecimal.TEN, "Test", "TEST");
+        var saved = write.create(() -> create.execute(owner, command));
+        String expiry = "SELECT expires_at FROM financial_idempotency WHERE owner_id = ?";
+        var expiresAt = jdbc.queryForObject(expiry, OffsetDateTime.class, owner);
+        assertThat(expiresAt).isAfterOrEqualTo(saved.occurredAt().atOffset(ZoneOffset.UTC).plusHours(24));
+        assertThat(expiresAt).isBeforeOrEqualTo(OffsetDateTime.now(ZoneOffset.UTC).plusHours(24));
+        assertThat(write.create(() -> { throw new AssertionError("Replayed creation"); })).isEqualTo(saved);
+        assertThat(jdbc.queryForObject(expiry, OffsetDateTime.class, owner)).isEqualTo(expiresAt);
     }
 
     @Test

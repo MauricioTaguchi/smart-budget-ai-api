@@ -5,6 +5,7 @@ import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.AiAuditService;
 import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -20,6 +21,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
@@ -100,6 +103,22 @@ public class FinancialIdempotency {
 
     private record Receipt(UUID id, boolean deleted) {}
 
+    // CURRENT_TIMESTAMP is fixed at transaction start, before the owner lock can block.
+    private OffsetDateTime receiptTime() {
+        return jdbc.execute((ConnectionCallback<OffsetDateTime>) connection -> {
+            if ("H2".equals(connection.getMetaData().getDatabaseProductName())) {
+                // Embedded H2 shares the application's clock.
+                return OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+            }
+            // All PostgreSQL clients must agree on the clock, even across API instances.
+            try (var statement = connection.createStatement();
+                 var rows = statement.executeQuery("SELECT clock_timestamp()")) {
+                rows.next();
+                return rows.getObject(1, OffsetDateTime.class);
+            }
+        });
+    }
+
     private final class BoundWrite implements FinancialWrite {
         private final UUID owner;
         private final String credentialHash;
@@ -118,8 +137,7 @@ public class FinancialIdempotency {
         @Override
         public TransactionView create(Supplier<TransactionView> action) {
             return transaction.execute(status -> {
-                lockOwner(Operation.CREATE);
-                Optional<Receipt> previous = keyHash == null ? Optional.empty() : lookup();
+                Optional<Receipt> previous = lockAndLookup(Operation.CREATE);
                 if (previous.isPresent()) {
                     if (previous.get().deleted()) throw conflict();
                     return reload(previous.get().id());
@@ -133,8 +151,7 @@ public class FinancialIdempotency {
         @Override
         public void delete(UUID id, Runnable action) {
             transaction.executeWithoutResult(status -> {
-                lockOwner(Operation.DELETE);
-                Optional<Receipt> previous = keyHash == null ? Optional.empty() : lookup();
+                Optional<Receipt> previous = lockAndLookup(Operation.DELETE);
                 if (previous.isPresent()) {
                     if (!previous.get().equals(new Receipt(id, true))) throw conflict();
                     return;
@@ -148,7 +165,7 @@ public class FinancialIdempotency {
         public Optional<String> previousAnswer() {
             requireActiveCredential(false);
             if (keyHash == null) return Optional.empty();
-            return lookup().map(receipt -> {
+            return lookup(receiptTime()).map(receipt -> {
                 if (receipt.deleted()) return "Transação excluída com sucesso.";
                 return creationAnswer(reload(receipt.id()));
             });
@@ -175,28 +192,31 @@ public class FinancialIdempotency {
             }
         }
 
-        private void lockOwner(Operation directOperation) {
+        private Optional<Receipt> lockAndLookup(Operation directOperation) {
             if (operation != directOperation && operation != Operation.ASSISTANT_TEXT) {
                 throw new AccessDeniedException("Operação incompatível com o canal.");
             }
             // Check under the write transaction, including when no retry key was supplied.
             // The lock is released before any further provider or audio calls.
             requireActiveCredential(true);
-            if (keyHash == null) return;
+            if (keyHash == null) return Optional.empty();
+            // Use one cutoff so an expiry between DELETE and SELECT cannot hide an existing key.
+            OffsetDateTime cutoff = receiptTime();
             jdbc.update("""
                     DELETE FROM financial_idempotency
-                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at <= CURRENT_TIMESTAMP
-                    """, owner, operation.name(), keyHash);
+                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at <= ?
+                    """, owner, operation.name(), keyHash, cutoff);
+            return lookup(cutoff);
         }
 
-        private Optional<Receipt> lookup() {
+        private Optional<Receipt> lookup(OffsetDateTime cutoff) {
             return jdbc.query("""
                     SELECT request_hash, resource_id, deleted FROM financial_idempotency
-                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at > CURRENT_TIMESTAMP
+                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at > ?
                     """, (rs, n) -> {
                 if (!requestHash.equals(rs.getString("request_hash"))) throw conflict();
                 return new Receipt(rs.getObject("resource_id", UUID.class), rs.getBoolean("deleted"));
-            }, owner, operation.name(), keyHash).stream().findFirst();
+            }, owner, operation.name(), keyHash, cutoff).stream().findFirst();
         }
 
         private void complete(UUID id, boolean deleted) {
@@ -204,7 +224,7 @@ public class FinancialIdempotency {
             // A replay returns above and never attempts a second success event.
             if (operation == Operation.ASSISTANT_TEXT) audit.success(owner, "TEXT");
             if (keyHash == null) return;
-            OffsetDateTime now = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", OffsetDateTime.class);
+            OffsetDateTime now = receiptTime();
             jdbc.update("""
                     INSERT INTO financial_idempotency
                     (owner_id, operation, key_hash, request_hash, resource_id, deleted, expires_at)
