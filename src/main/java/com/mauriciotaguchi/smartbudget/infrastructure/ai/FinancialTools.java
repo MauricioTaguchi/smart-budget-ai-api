@@ -1,85 +1,83 @@
 package com.mauriciotaguchi.smartbudget.infrastructure.ai;
 
-import com.mauriciotaguchi.smartbudget.application.dto.CreateTransactionCommand;
-import com.mauriciotaguchi.smartbudget.application.dto.FinancialSummary;
-import com.mauriciotaguchi.smartbudget.application.dto.TransactionView;
 import com.mauriciotaguchi.smartbudget.application.usecase.CreateTransactionUseCase;
 import com.mauriciotaguchi.smartbudget.application.usecase.DeleteTransactionUseCase;
-import com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase;
-import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCase;
 import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialWrite;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
-import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-@Component
+/** Only write acknowledgements cross the callback boundary. */
 public class FinancialTools {
 
+    private final UUID ownerId;
+    private final AiCommandPolicy.Confirmation confirmation;
+    private final AtomicBoolean confirmationUsed = new AtomicBoolean();
     private final CreateTransactionUseCase createTransaction;
-    private final ListTransactionsUseCase listTransactions;
-    private final GetFinancialSummaryUseCase getSummary;
     private final DeleteTransactionUseCase deleteTransaction;
+    private final FinancialWrite write;
+    private volatile String acknowledgement;
+    private volatile RuntimeException localFailure;
 
-    public FinancialTools(
-            CreateTransactionUseCase createTransaction,
-            ListTransactionsUseCase listTransactions,
-            GetFinancialSummaryUseCase getSummary,
-            DeleteTransactionUseCase deleteTransaction
-    ) {
+    FinancialTools(UUID ownerId, AiCommandPolicy.Confirmation confirmation,
+                   CreateTransactionUseCase createTransaction, DeleteTransactionUseCase deleteTransaction,
+                   FinancialWrite write) {
+        this.ownerId = Objects.requireNonNull(ownerId, "Proprietário obrigatório.");
+        this.confirmation = Objects.requireNonNull(confirmation);
         this.createTransaction = createTransaction;
-        this.listTransactions = listTransactions;
-        this.getSummary = getSummary;
         this.deleteTransaction = deleteTransaction;
+        this.write = Objects.requireNonNull(write);
     }
 
-    @Tool(description = """
-            Registra uma transação financeira real no sistema.
-            Use INCOME para receita e EXPENSE para despesa.
-            O valor deve ser positivo.
-            """)
-    public TransactionView registerTransaction(
+    @Tool(description = "Registra uma transação com os dados confirmados.", returnDirect = true)
+    public String registerTransaction(
             @ToolParam(description = "Tipo: INCOME ou EXPENSE") String type,
-            @ToolParam(description = "Valor positivo da transação") BigDecimal amount,
-            @ToolParam(description = "Descrição objetiva da transação") String description,
-            @ToolParam(description = "Categoria financeira") String category,
+            @ToolParam(description = "Valor positivo em reais") BigDecimal amount,
             @ToolParam(description = "Verdadeiro somente após confirmação explícita do usuário") boolean confirmed
     ) {
-        requireConfirmation(confirmed);
-        return createTransaction.execute(new CreateTransactionCommand(
-                TransactionType.from(type),
-                amount,
-                description,
-                category
-        ));
+        requireConfirmation(confirmed && confirmation.allowsRegistration(TransactionType.from(type), amount));
+        return execute(() -> write.create(() -> createTransaction.execute(ownerId, confirmation.registration())),
+                "Transação registrada com sucesso.");
     }
 
-    @Tool(description = "Consulta o resumo financeiro com receitas, despesas, saldo e quantidade de transações.")
-    public FinancialSummary getFinancialSummary() {
-        return getSummary.execute();
-    }
-
-    @Tool(description = "Lista as transações financeiras cadastradas, da mais recente para a mais antiga.")
-    public List<TransactionView> listFinancialTransactions() {
-        return listTransactions.execute();
-    }
-
-    @Tool(description = "Exclui uma transação financeira pelo identificador UUID.")
+    @Tool(description = "Exclui a transação já selecionada e confirmada no servidor.", returnDirect = true)
     public String deleteFinancialTransaction(
-            @ToolParam(description = "UUID da transação") String transactionId,
             @ToolParam(description = "Verdadeiro somente após confirmação explícita do usuário") boolean confirmed
     ) {
-        requireConfirmation(confirmed);
-        deleteTransaction.execute(UUID.fromString(transactionId));
-        return "Transação excluída com sucesso.";
+        UUID id = confirmation.deletionId();
+        requireConfirmation(confirmed && id != null);
+        return execute(() -> write.delete(id, () -> deleteTransaction.execute(ownerId, id)),
+                "Transação excluída com sucesso.");
+    }
+
+    String acknowledgement() {
+        if (localFailure != null) throw localFailure;
+        return acknowledgement;
+    }
+
+    private String execute(Runnable operation, String success) {
+        try {
+            operation.run();
+        } catch (RuntimeException failure) {
+            // A model may receive callback errors. Never include repository or request details.
+            localFailure = failure;
+            throw new IllegalStateException("Não foi possível concluir a operação.");
+        }
+        acknowledgement = success;
+        return success;
     }
 
     private void requireConfirmation(boolean confirmed) {
         if (!confirmed) {
             throw new IllegalArgumentException("A operação exige confirmação explícita.");
+        }
+        if (!confirmationUsed.compareAndSet(false, true)) {
+            throw new IllegalArgumentException("Este comando já foi usado. Confira o extrato antes de repetir.");
         }
     }
 }

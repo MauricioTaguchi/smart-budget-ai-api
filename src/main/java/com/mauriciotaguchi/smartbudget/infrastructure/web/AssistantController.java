@@ -3,6 +3,9 @@ package com.mauriciotaguchi.smartbudget.infrastructure.web;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.AssistantTextResult;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.AssistantVoiceResult;
 import com.mauriciotaguchi.smartbudget.infrastructure.ai.FinancialAssistant;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency;
+import com.mauriciotaguchi.smartbudget.infrastructure.idempotency.FinancialIdempotency.Operation;
+import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
 import com.mauriciotaguchi.smartbudget.infrastructure.web.dto.TextCommandRequest;
 import jakarta.validation.Valid;
 import org.springframework.core.io.ByteArrayResource;
@@ -11,8 +14,10 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,22 +25,29 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/assistant")
 public class AssistantController {
 
     private final FinancialAssistant assistant;
+    private final FinancialIdempotency idempotency;
 
-    public AssistantController(FinancialAssistant assistant) {
+    public AssistantController(FinancialAssistant assistant, FinancialIdempotency idempotency) {
         this.assistant = assistant;
+        this.idempotency = idempotency;
     }
 
     @PostMapping("/text")
     public AssistantTextResult text(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @RequestHeader(value = FinancialIdempotency.HEADER, required = false) String key,
             @Valid @RequestBody TextCommandRequest request
     ) {
-        return assistant.processText(request.message());
+        var write = idempotency.bind(principal.id(), Operation.ASSISTANT_TEXT, key, request.message());
+        return assistant.processText(principal.id(), request.message(), write);
     }
 
     @PostMapping(
@@ -44,24 +56,26 @@ public class AssistantController {
             produces = "audio/mpeg"
     )
     public ResponseEntity<byte[]> voice(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @RequestHeader(value = FinancialIdempotency.HEADER, required = false) String key,
             @RequestPart("audio") MultipartFile audio
     ) throws IOException {
         if (audio.isEmpty()) {
             throw new IllegalArgumentException("O arquivo de áudio está vazio.");
         }
 
-        String filename = audio.getOriginalFilename() == null
-                ? "audio.mp3"
-                : audio.getOriginalFilename();
+        String filename = neutralFilename(audio.getOriginalFilename());
+        byte[] content = audio.getBytes();
 
-        Resource resource = new ByteArrayResource(audio.getBytes()) {
+        Resource resource = new ByteArrayResource(content) {
             @Override
             public String getFilename() {
                 return filename;
             }
         };
 
-        AssistantVoiceResult result = assistant.processVoice(resource);
+        var write = idempotency.voice(principal.id(), key, content);
+        AssistantVoiceResult result = assistant.processVoice(principal.id(), resource, write);
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType("audio/mpeg"));
@@ -73,5 +87,14 @@ public class AssistantController {
         return ResponseEntity.ok()
                 .headers(headers)
                 .body(result.audio());
+    }
+
+    private static String neutralFilename(String original) {
+        if (original == null || original.isBlank()) return "audio.mp3";
+        String extension = original.substring(original.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        if (!Set.of("mp3", "mp4", "mpeg", "mpga", "wav", "m4a", "webm", "ogg", "flac").contains(extension)) {
+            throw new IllegalArgumentException("Formato de áudio não suportado.");
+        }
+        return "audio." + extension;
     }
 }

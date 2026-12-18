@@ -1,0 +1,207 @@
+package com.mauriciotaguchi.smartbudget.infrastructure.idempotency;
+
+import com.mauriciotaguchi.smartbudget.application.dto.TransactionView;
+import com.mauriciotaguchi.smartbudget.domain.repository.TransactionRepository;
+import com.mauriciotaguchi.smartbudget.infrastructure.security.AuthenticatedPrincipal;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.OffsetDateTime;
+import java.util.HexFormat;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+@Service
+@EnableScheduling
+public class FinancialIdempotency {
+    public static final String HEADER = "Idempotency-Key";
+    public enum Operation { CREATE, DELETE, ASSISTANT_TEXT, ASSISTANT_VOICE }
+
+    private final JdbcTemplate jdbc;
+    private final TransactionRepository repository;
+    private final TransactionTemplate transaction;
+
+    public FinancialIdempotency(JdbcTemplate jdbc, TransactionRepository repository,
+                                PlatformTransactionManager manager) {
+        this.jdbc = jdbc;
+        this.repository = repository;
+        this.transaction = new TransactionTemplate(manager);
+    }
+
+    public FinancialWrite bind(UUID owner, Operation operation, String key, String... fields) {
+        // Capture the authenticated request before handing work to another thread.
+        // Reading the current hash from storage here could silently adopt a rotated token.
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()
+                || !(auth.getPrincipal() instanceof AuthenticatedPrincipal actor)
+                || !actor.id().equals(owner) || actor.credentialHash() == null) {
+            throw new AccessDeniedException("Acesso negado.");
+        }
+        if (key == null) return new BoundWrite(actor, operation.name(), null, null);
+        if (!key.matches("[A-Za-z0-9._~:-]{1,128}")) {
+            throw new IllegalArgumentException("Idempotency-Key inválida. Envie um único identificador de até 128 caracteres.");
+        }
+        // Bind the request digest to the raw client nonce, not to its persisted hash.
+        return new BoundWrite(actor, operation.name(), digest("key", owner, operation, key),
+                digest("request", owner, operation, key, fields));
+    }
+
+    public FinancialWrite voice(UUID owner, String key, byte[] audio) {
+        if (key == null) return bind(owner, Operation.ASSISTANT_VOICE, null);
+        return bind(owner, Operation.ASSISTANT_VOICE, key, HexFormat.of().formatHex(sha256().digest(audio)));
+    }
+
+    private static String digest(String domain, UUID owner, Operation operation, String key, String... fields) {
+        MessageDigest hash = sha256();
+        // Length prefixes keep e.g. ("ab", "c") distinct from ("a", "bc").
+        for (String part : new String[]{domain, owner.toString(), operation.name(), key}) {
+            append(hash, part);
+        }
+        for (String field : fields) append(hash, field);
+        return HexFormat.of().formatHex(hash.digest());
+    }
+
+    private static void append(MessageDigest digest, String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(4).putInt(bytes.length).array());
+        digest.update(bytes);
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 indisponível.", e);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "PT1H", initialDelayString = "PT1M")
+    public void purgeExpired() {
+        jdbc.update("DELETE FROM financial_idempotency WHERE expires_at <= CURRENT_TIMESTAMP");
+    }
+
+    private record Receipt(UUID id, boolean deleted) {}
+
+    private final class BoundWrite implements FinancialWrite {
+        private final UUID owner;
+        private final String credentialHash;
+        private final String operation;
+        private final String keyHash;
+        private final String requestHash;
+
+        private BoundWrite(AuthenticatedPrincipal actor, String operation, String keyHash, String requestHash) {
+            this.owner = actor.id();
+            this.credentialHash = actor.credentialHash();
+            this.operation = operation;
+            this.keyHash = keyHash;
+            this.requestHash = requestHash;
+        }
+
+        @Override
+        public TransactionView create(Supplier<TransactionView> action) {
+            return transaction.execute(status -> {
+                lockOwner();
+                if (keyHash == null) return action.get();
+                Optional<Receipt> previous = lookup();
+                if (previous.isPresent()) {
+                    if (previous.get().deleted()) throw conflict();
+                    return reload(previous.get().id());
+                }
+                TransactionView saved = action.get();
+                remember(saved.id(), false);
+                return saved;
+            });
+        }
+
+        @Override
+        public void delete(UUID id, Runnable action) {
+            transaction.executeWithoutResult(status -> {
+                lockOwner();
+                if (keyHash == null) {
+                    action.run();
+                    return;
+                }
+                Optional<Receipt> previous = lookup();
+                if (previous.isPresent()) {
+                    if (!previous.get().equals(new Receipt(id, true))) throw conflict();
+                    return;
+                }
+                action.run();
+                remember(id, true);
+            });
+        }
+
+        @Override
+        public Optional<String> previousAnswer() {
+            requireActiveCredential(false);
+            if (keyHash == null) return Optional.empty();
+            return lookup().map(receipt -> {
+                if (receipt.deleted()) return "Transação excluída com sucesso.";
+                return "Transação já registrada. ID: " + reload(receipt.id()).id();
+            });
+        }
+
+        private TransactionView reload(UUID id) {
+            return repository.findByIdAndOwnerId(id, owner).map(TransactionView::from)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.GONE,
+                            "O lançamento original foi excluído. Nenhuma nova transação foi criada."));
+        }
+
+        private void requireActiveCredential(boolean lock) {
+            String sql = """
+                    SELECT id FROM auth_principals WHERE id = ? AND active = TRUE AND token_hash = ?
+                    """ + (lock ? " FOR UPDATE" : "");
+            if (jdbc.queryForList(sql, UUID.class, owner, credentialHash).isEmpty()) {
+                throw new AccessDeniedException("Acesso negado.");
+            }
+        }
+
+        private void lockOwner() {
+            // Check under the write transaction, including when no retry key was supplied.
+            // The lock is released before any further provider or audio calls.
+            requireActiveCredential(true);
+            if (keyHash == null) return;
+            jdbc.update("""
+                    DELETE FROM financial_idempotency
+                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at <= CURRENT_TIMESTAMP
+                    """, owner, operation, keyHash);
+        }
+
+        private Optional<Receipt> lookup() {
+            return jdbc.query("""
+                    SELECT request_hash, resource_id, deleted FROM financial_idempotency
+                    WHERE owner_id = ? AND operation = ? AND key_hash = ? AND expires_at > CURRENT_TIMESTAMP
+                    """, (rs, n) -> {
+                if (!requestHash.equals(rs.getString("request_hash"))) throw conflict();
+                return new Receipt(rs.getObject("resource_id", UUID.class), rs.getBoolean("deleted"));
+            }, owner, operation, keyHash).stream().findFirst();
+        }
+
+        private void remember(UUID id, boolean deleted) {
+            OffsetDateTime now = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", OffsetDateTime.class);
+            jdbc.update("""
+                    INSERT INTO financial_idempotency
+                    (owner_id, operation, key_hash, request_hash, resource_id, deleted, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, owner, operation, keyHash, requestHash, id, deleted, now.plusHours(24));
+        }
+
+        private ResponseStatusException conflict() {
+            return new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Idempotency-Key já usada com outro conteúdo nesta operação.");
+        }
+    }
+}

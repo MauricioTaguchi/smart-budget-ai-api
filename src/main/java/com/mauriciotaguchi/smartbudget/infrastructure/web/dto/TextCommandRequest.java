@@ -8,4 +8,5 @@ public record TextCommandRequest(
         @Size(max = 2000, message = "A mensagem deve ter no máximo 2000 caracteres")
         String message
 ) {
+    @Override public String toString() { return "TextCommandRequest[redacted]"; }
 }

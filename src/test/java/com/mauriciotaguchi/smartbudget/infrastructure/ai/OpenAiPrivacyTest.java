@@ -1,0 +1,143 @@
+package com.mauriciotaguchi.smartbudget.infrastructure.ai;
+
+import com.mauriciotaguchi.smartbudget.application.dto.FinancialSummary;
+import com.mauriciotaguchi.smartbudget.application.dto.TransactionView;
+import com.mauriciotaguchi.smartbudget.application.usecase.CreateTransactionUseCase;
+import com.mauriciotaguchi.smartbudget.application.usecase.DeleteTransactionUseCase;
+import com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase;
+import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCase;
+import com.mauriciotaguchi.smartbudget.domain.model.TransactionType;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.ai.audio.transcription.TranscriptionModel;
+import org.springframework.ai.audio.tts.TextToSpeechModel;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.core.io.ByteArrayResource;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+
+class OpenAiPrivacyTest {
+    private final UUID owner = UUID.randomUUID();
+    private final CreateTransactionUseCase create = mock(CreateTransactionUseCase.class);
+    private final DeleteTransactionUseCase delete = mock(DeleteTransactionUseCase.class);
+    private final ListTransactionsUseCase list = mock(ListTransactionsUseCase.class);
+    private final GetFinancialSummaryUseCase summary = mock(GetFinancialSummaryUseCase.class);
+    private final AiAuditService audit = mock(AiAuditService.class);
+    private final ChatClient chat = mock(ChatClient.class);
+    private final TranscriptionModel transcriber = mock(TranscriptionModel.class);
+    private final TextToSpeechModel speech = mock(TextToSpeechModel.class);
+    private final TransactionView transaction = new TransactionView(UUID.randomUUID(), TransactionType.EXPENSE,
+            BigDecimal.TEN, "Descrição reservada", "PARTICULAR", LocalDateTime.now());
+    private OpenAiFinancialAssistant assistant;
+
+    @BeforeEach
+    void setup() {
+        var builder = mock(ChatClient.Builder.class);
+        when(builder.defaultSystem(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(chat);
+        var factory = new FinancialToolsFactory(create, list, summary, delete);
+        assistant = new OpenAiFinancialAssistant(builder, factory, transcriber, speech, audit, new AiCommandPolicy());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Mostre meu extrato", "Liste minhas transações", "Quais os últimos lançamentos?"})
+    void statementIsOnlyReturnedToTheAuthenticatedCaller(String query) {
+        when(list.execute(owner)).thenReturn(List.of(transaction));
+        var result = assistant.processText(owner, query);
+        assertThat(result.answer()).contains(transaction.description());
+        assertThat(result.mode()).isEqualTo("openai");
+        verify(audit).success(owner, "TEXT");
+        verifyNoInteractions(chat, transcriber, speech, summary, create, delete);
+    }
+
+    @Test
+    void summaryPreviewsAndUnknownTextStayLocal() {
+        when(summary.execute(owner)).thenReturn(new FinancialSummary(BigDecimal.ZERO, BigDecimal.TEN,
+                BigDecimal.TEN.negate(), 1));
+        assertThat(assistant.processText(owner, "Qual o saldo?").answer()).contains("saldo: R$ -10");
+        assertThat(assistant.processText(owner, "Despesa de 20 na categoria PARTICULAR").answer())
+                .contains("Confirme antes de salvar");
+        assertThat(assistant.processText(owner, "Texto livre " + UUID.randomUUID()).answer()).contains("Não entendi");
+        verifyNoInteractions(chat, transcriber, speech, list, create, delete);
+    }
+
+    @Test
+    void voiceQueryNeverSendsAStatementOrTranscriptToSpeechOrChat() {
+        var audio = new ByteArrayResource(new byte[]{1});
+        when(transcriber.transcribe(audio)).thenReturn("Extrato da conta particular");
+        when(speech.call(anyString())).thenReturn(new byte[]{2});
+
+        var result = assistant.processVoice(owner, audio);
+
+        assertThat(result.audio()).containsExactly(2);
+        verify(speech).call("Para consultar seu extrato, ver seu saldo ou revisar um lançamento, use o assistente de texto.");
+        verifyNoMoreInteractions(speech);
+        verifyNoInteractions(chat, list, summary, create, delete);
+    }
+
+    @Test
+    void registrationOnlySendsTypeAndAmountAndDiscardsProviderProse() {
+        when(create.execute(eq(owner), any())).thenReturn(transaction);
+        var prompt = mock(ChatClient.ChatClientRequestSpec.class);
+        var response = mock(ChatClient.CallResponseSpec.class);
+        when(chat.prompt(anyString())).thenReturn(prompt);
+        when(prompt.tools(any(FinancialTools.class))).thenAnswer(call -> {
+            FinancialTools tools = call.getArgument(0);
+            assertThat(tools.registerTransaction("EXPENSE", BigDecimal.TEN, true))
+                    .isEqualTo("Transação registrada com sucesso.");
+            return prompt;
+        });
+        when(prompt.call()).thenReturn(response);
+        when(response.content()).thenReturn("Texto externo");
+
+        var result = assistant.processText(owner, "Confirmar despesa de R$ 10,00 com café na categoria PARTICULAR");
+
+        assertThat(result.answer()).isEqualTo("Transação registrada com sucesso.");
+        verify(chat).prompt("CONFIRMAR EXPENSE 10.00");
+        verifyNoMoreInteractions(chat);
+        verify(create).execute(eq(owner), argThat(command -> command.category().equals("PARTICULAR")));
+        verifyNoInteractions(list, summary, delete);
+    }
+
+    @Test
+    void callbackDoesNotForwardAnExceptionWithPrivateDetails() {
+        when(create.execute(eq(owner), any())).thenThrow(new IllegalStateException(transaction.description()));
+        var policy = new AiCommandPolicy();
+        var tools = new FinancialToolsFactory(create, list, summary, delete)
+                .forOwner(owner, policy.confirmation("Confirmar despesa de 10"));
+        assertThatThrownBy(() -> tools.registerTransaction("EXPENSE", BigDecimal.TEN, true))
+                .hasMessage("Não foi possível concluir a operação.").hasNoCause();
+    }
+
+    @Test
+    void providerProseAloneCannotGenerateASuccessReceipt() {
+        var prompt = mock(ChatClient.ChatClientRequestSpec.class);
+        var response = mock(ChatClient.CallResponseSpec.class);
+        when(chat.prompt(anyString())).thenReturn(prompt);
+        when(prompt.tools(any(FinancialTools.class))).thenReturn(prompt);
+        when(prompt.call()).thenReturn(response);
+        when(response.content()).thenReturn("Transação registrada com sucesso.");
+
+        assertThatThrownBy(() -> assistant.processText(owner, "Confirmar despesa de 10"))
+                .isInstanceOf(AiProviderUnavailableException.class);
+        verify(audit).failure(owner, "TEXT");
+        verifyNoInteractions(create, delete);
+    }
+}

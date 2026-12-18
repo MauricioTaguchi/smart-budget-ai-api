@@ -1,99 +1,114 @@
 # Smart Budget AI API
 
-Backend financeiro em Java que transforma comandos em português em operações estruturadas, com modo local determinístico e integração opcional com OpenAI para texto e voz.
+Ao digitar “não confirmar despesa de 89,90”, eu espero que o saldo continue igual. Esse caso virou um [teste da API](src/test/java/com/mauriciotaguchi/smartbudget/infrastructure/web/PrincipalSecurityHttpIntegrationTest.java). O ponto central é decidir quando uma frase em português autoriza um lançamento.
 
-[![CI](https://github.com/MauricioTaguchi/smart-budget-ai-api/actions/workflows/ci.yml/badge.svg)](https://github.com/MauricioTaguchi/smart-budget-ai-api/actions/workflows/ci.yml)
+| Mensagem no modo local | Efeito no extrato |
+|---|---|
+| `Despesa de 89,90 com mercado` | Mostra uma prévia. |
+| `Não confirmar despesa de 89,90` | Mantém o saldo e a quantidade de lançamentos. |
+| `Confirmar receita de 1.200,50` | Soma R$ 1.200,50. |
+| `Confirmar despesa de 89.90` | Subtrai R$ 89,90. |
+| `Confirmar despesa de 30 ou 40` | Recusa os dois valores na mesma instrução. |
+| `Confirmar despesa de 89,90 em 2 parcelas` | Retorna HTTP 400. A quantidade de parcelas não vira o valor da despesa. |
+| `Confirmar despesa de 90 centavos` | Mantém o saldo. Para registrar, use `Confirmar despesa de 0,90`. |
+| `Confirmar receita de 3 mil reais` | Mantém o saldo. Para registrar, use `Confirmar receita de 3000`. |
+| `Confirmar despesa de 30 mas desisti` | Mantém o saldo. |
 
-## Diferenciais técnicos
+O interpretador local usa regras em Java 17. O ponto em `1.200` separa milhares. Em `89.90`, separa centavos. O exemplo abaixo funciona sem chave externa.
 
-- arquitetura em domínio, aplicação e infraestrutura;
-- Tool Calling com confirmação explícita antes de criar ou excluir dados;
-- bloqueio de padrões comuns de prompt injection e limite de entrada;
-- auditoria com mascaramento de e-mail e dados de pagamento;
-- API protegida por `X-API-Key` no perfil de produção;
-- rastreamento por `X-Request-ID`, health probes e desligamento gracioso;
-- H2 para desenvolvimento e PostgreSQL com Docker Compose para produção;
-- testes unitários, relatório JaCoCo, CI e Dependabot;
-- nenhuma chave é armazenada no repositório.
+## Conferir o saldo em um banco descartável
 
-## Fluxo seguro da IA
-
-```mermaid
-flowchart LR
-    A[Comando] --> B[Política de entrada]
-    B --> C{Consulta ou mutação?}
-    C -->|Consulta| D[Tool de leitura]
-    C -->|Mutação| E{CONFIRMAR presente?}
-    E -->|Não| F[Prévia sem salvar]
-    E -->|Sim| G[Tool de escrita]
-    D --> H[Resposta + auditoria redigida]
-    G --> H
-```
-
-## Executar sem IA externa
-
-Requer Java 17.
+Use JDK 17 e uma sessão nova do PowerShell no Windows. Na raiz do projeto, gere a credencial do primeiro administrador e inicie o servidor em outra janela. O exemplo força o modo local e um H2 em memória. Ao parar a aplicação, o banco é descartado.
 
 ```powershell
-.\mvnw.cmd spring-boot:run
+$bootstrapBytes = New-Object byte[] 32
+$bootstrapRandom = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $bootstrapRandom.GetBytes($bootstrapBytes) } finally { $bootstrapRandom.Dispose() }
+$env:APP_BOOTSTRAP_ADMIN_TOKEN = [Convert]::ToBase64String($bootstrapBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+$env:APP_BOOTSTRAP_ADMIN_USERNAME = 'bootstrap-admin'
+$adminHeaders = @{ Authorization = "Bearer $env:APP_BOOTSTRAP_ADMIN_TOKEN" }
+$env:SPRING_DATASOURCE_URL = 'jdbc:h2:mem:smartbudget_demo'
+$env:SPRING_PROFILES_ACTIVE = 'demo'
+Start-Process -FilePath '.\mvnw.cmd' -ArgumentList 'spring-boot:run'
+Remove-Item Env:APP_BOOTSTRAP_ADMIN_TOKEN, Env:APP_BOOTSTRAP_ADMIN_USERNAME
+Remove-Item Env:SPRING_DATASOURCE_URL, Env:SPRING_PROFILES_ACTIVE
 ```
 
-A API inicia em `http://localhost:8080`. O modo demo entende consultas e comandos básicos sem consumir créditos.
+Quando `http://127.0.0.1:8080/actuator/health` responder com `UP`, use a mesma sessão para criar a conta de teste. Evite exibir `$principal`, que contém o token individual.
 
 ```powershell
-curl.exe -X POST http://localhost:8080/api/assistant/text `
-  -H "Content-Type: application/json" `
-  -d '{"message":"Confirmar despesa de 89,90 com mercado na categoria alimentação"}'
+$api = 'http://127.0.0.1:8080/api'
+$principal = Invoke-RestMethod -Method Post -Uri "$api/admin/principals" `
+  -Headers $adminHeaders -ContentType 'application/json' `
+  -Body '{"username":"finance-user-01","role":"USER"}'
+$userHeaders = @{ Authorization = "Bearer $($principal.token)" }
+
+function Send-BudgetCommand([string]$Message) {
+  $body = @{ message = $Message } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "$api/assistant/text" -Headers $userHeaders `
+    -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+}
+
+Send-BudgetCommand 'Não confirmar despesa de 89,90'
+Invoke-RestMethod -Uri "$api/transactions/summary" -Headers $userHeaders
+
+Send-BudgetCommand 'Confirmar receita de 1.200,50'
+Send-BudgetCommand 'Confirmar despesa de 89.90'
+Invoke-RestMethod -Uri "$api/transactions/summary" -Headers $userHeaders
 ```
 
-Sem a palavra `CONFIRMAR`, o assistente apresenta a operação, mas não grava.
+A primeira consulta deve indicar zero lançamentos. Na segunda, confira `transactionCount = 2` e `balance = 1110.60`. O arquivo [requests.http](requests.http) permite repetir a sequência uma requisição por vez.
 
-## Executar com OpenAI com segurança
+## O que a confirmação autoriza
 
-Crie `.env.local` somente na sua máquina ou configure as variáveis no cofre do provedor:
+Comece com `CONFIRMAR` ou `CONFIRMO`, indique o tipo e escreva um único valor numérico em reais. Para escolher a categoria, use uma palavra, como em `Confirmar despesa de R$ 89,90 na categoria ALIMENTAÇÃO`. Para nomes compostos, use hífen ou sublinhado. O assistente aceita até duas casas decimais e trata espaços comuns e inseparáveis da mesma forma.
 
-```text
-OPENAI_API_KEY=valor_privado
-SPRING_PROFILES_ACTIVE=openai
-```
+Condições, desistências, outras moedas, multiplicadores e texto livre depois da instrução impedem a gravação. A auditoria registra o evento de uma prévia sem guardar o texto ou alterar o extrato.
 
-O `.gitignore` impede o versionamento de `.env.local`. Nunca coloque uma chave real em `application.properties`, `.env.example`, README, commit ou screenshot.
+**Para repetir uma operação após falha de rede**, envie `Idempotency-Key` desde a primeira tentativa. Gere um UUID por operação e reutilize a mesma chave, conta, rota e conteúdo por até 24 horas. O servidor aplica a mudança financeira uma só vez, mesmo com pedidos simultâneos. Sem a chave, o reenvio pode duplicar o lançamento. Consulte [exemplos e respostas de conflito](docs/IDEMPOTENCY.md).
 
-## Produção com PostgreSQL
+No modo local, a exclusão está disponível pela rota HTTP. No perfil `openai`, a ferramenta de exclusão exige `CONFIRMAR excluir <UUID>`. As rotas diretas de criação e exclusão usam a autenticação da API e dispensam a confirmação por texto. Leia [como o servidor confere cada operação](docs/ARQUITETURA.md).
 
-1. Copie `.env.example` para `.env` e preencha localmente.
-2. Gere o pacote: `.\mvnw.cmd package`.
-3. Inicie: `docker compose up --build`.
+Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para centavos com `HALF_UP` e aceita até 17 dígitos inteiros depois do arredondamento. A descrição admite 200 caracteres e a categoria, 80, após remover espaços nas pontas e converter a categoria em maiúsculas. Exceder esses limites retorna HTTP 400 antes da gravação.
 
-No perfil `prod`, todas as rotas `/api/**` exigem o cabeçalho `X-API-Key`; `/actuator/health` continua disponível para probes.
+## Configuração e dados existentes
 
-## Endpoints
+- **Execução direta.** Sem a variável do exemplo, o H2 usa o arquivo local em `./data/smartbudget`. O servidor escuta em `127.0.0.1`. Para acesso remoto, use um proxy HTTPS e restrinja a porta da aplicação.
+- **Credenciais.** O primeiro administrador exige um token aleatório de 32 bytes em Base64 URL-safe sem padding. Guarde os tokens de uma instalação persistente em um cofre. Só aparecem na criação ou rotação. Trocar a variável de inicialização não redefine uma conta existente.
+- **Texto e voz com provedor externo.** O perfil `openai` exige `OPENAI_API_KEY`. Extrato, saldo e prévias por texto são locais. O chat recebe apenas o tipo e valor da criação confirmada ou a instrução de exclusão sem UUID. A transcrição recebe o áudio original e a síntese usa frases fixas. Consulte os [limites de envio](docs/PRIVACIDADE.md#perfil-externo). O token individual da API continua obrigatório. Exporte os segredos no processo. O Spring Boot não lê `.env.local` automaticamente.
+- **PostgreSQL.** O [Compose](compose.yaml) ativa `prod,openai` e publica a porta apenas na máquina local. Para um banco novo, configure os segredos em uma cópia local de `.env.example` chamada `.env`, execute `mvn package` e depois `docker compose up --build`.
+- **Migração.** Antes de conectar uma base existente, faça backup e ensaie a restauração e as migrações conforme o [guia de acesso](docs/ITEM1_ACCESS_CONTROL.md). O Flyway exige verificação explícita do esquema legado. Registros sem proprietário ficam preservados e fora das consultas da API.
 
-| Método | Endpoint | Função |
+## Rotas
+
+| Método | Endpoint | Acesso e função |
 |---|---|---|
-| POST | `/api/assistant/text` | interpreta comando de texto |
-| POST | `/api/assistant/voice` | transcreve comando e devolve MP3 |
-| POST | `/api/transactions` | cria transação estruturada |
-| GET | `/api/transactions` | lista transações |
-| GET | `/api/transactions/summary` | calcula receitas, despesas e saldo |
-| DELETE | `/api/transactions/{id}` | remove uma transação |
-| GET | `/api/audits` | lista as 100 interações mais recentes |
-| GET | `/actuator/health` | disponibilidade e probes |
+| POST | `/api/admin/principals` | `ADMIN`: cria uma conta e entrega o token uma vez |
+| GET | `/api/admin/principals` | `ADMIN`: lista identidades, sem token nem hash |
+| POST | `/api/admin/principals/{id}/rotate-token` | `ADMIN`: substitui o token, reativa a conta e entrega o novo uma vez |
+| POST | `/api/admin/principals/{id}/revoke` | `ADMIN`: revoga o acesso da conta |
+| POST | `/api/assistant/text` | autenticado: interpreta comando no próprio escopo |
+| POST | `/api/assistant/voice` | autenticado: transcreve o áudio e devolve MP3 no perfil `openai` |
+| POST | `/api/transactions` | autenticado: cria transação com proprietário obtido da autenticação |
+| GET | `/api/transactions` | autenticado: lista somente as próprias transações |
+| GET | `/api/transactions/summary` | autenticado: resume somente as próprias transações |
+| DELETE | `/api/transactions/{id}` | autenticado: remove somente uma transação própria |
+| GET | `/api/audits` | Metadados das 100 interações próprias mais recentes |
+| GET | `/api/me/export?page=0` | Exportação paginada dos dados da própria conta |
+| GET ou POST | `/api/me/erasure-requests` | Consulta ou abertura de pedido de eliminação |
+| DELETE | `/api/me/erasure-requests/{requestId}` | Retirada do próprio pedido pendente |
+| POST | `/api/admin/privacy/purge-audits` | Expurgo de metadados vencidos por administrador, desativado por padrão |
+| GET | `/actuator/health` e subcaminhos | probe público de disponibilidade |
+| GET | demais endpoints Actuator expostos | `ADMIN`: informações operacionais |
+
+O administrador gerencia credenciais. Consultas de transações, resumos e auditorias usam sempre o titular do token, inclusive quando ele é administrador. A revogação preserva os registros financeiros. A API bloqueia a revogação da própria conta e protege o último administrador ativo. Pedidos de eliminação exigem análise do responsável. A aplicação preserva o histórico financeiro ao receber um pedido.
 
 ## Testes
 
-```powershell
-.\mvnw.cmd verify
-```
+Execute `mvn verify` com Maven 3.10 e JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
 
-Os testes externos usam o perfil `test`, H2 em memória e modelos de IA desativados. A suíte inclui casos de domínio, resumo financeiro, política anti-injection e bloqueio de mutações sem confirmação.
+Para conferir a confirmação e os limites de criação pelo HTTP local, execute `mvn -Dtest=FinancialCommandRegressionTest test`.
 
-## Limites atuais
+## Privacidade
 
-- O mecanismo `X-API-Key` protege uma implantação individual; um SaaS multiusuário exigiria OAuth2/JWT e isolamento por usuário.
-- O perfil demo usa interpretação por regras e não substitui a compreensão do modelo.
-- Antes de uma implantação regulada, seriam necessários migrações versionadas, retenção formal de auditoria e análise de privacidade/LGPD.
-
-## Autor
-
-**Mauricio Taguchi** · [LinkedIn](https://www.linkedin.com/in/mauriciotaguchi/) · [GitHub](https://github.com/MauricioTaguchi)
+Antes de migrar uma instalação ou usar dados pessoais, consulte o [guia de privacidade, exportação, pedidos de eliminação e revisão do legado](docs/PRIVACIDADE.md).

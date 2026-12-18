@@ -20,4 +20,5 @@ public record CreateTransactionRequest(
         @NotBlank(message = "A categoria é obrigatória")
         String category
 ) {
+    @Override public String toString() { return "CreateTransactionRequest[redacted]"; }
 }

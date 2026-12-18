@@ -6,4 +6,5 @@ public record AssistantVoiceResult(
         byte[] audio,
         String mode
 ) {
+    @Override public String toString() { return "AssistantVoiceResult[redacted]"; }
 }

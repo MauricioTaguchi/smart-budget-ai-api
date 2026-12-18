@@ -5,4 +5,5 @@ public record AssistantTextResult(
         String answer,
         String mode
 ) {
+    @Override public String toString() { return "AssistantTextResult[redacted]"; }
 }
