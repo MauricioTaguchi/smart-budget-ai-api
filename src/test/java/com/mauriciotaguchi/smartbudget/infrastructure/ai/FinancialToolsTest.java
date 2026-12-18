@@ -5,6 +5,8 @@ import com.mauriciotaguchi.smartbudget.application.usecase.DeleteTransactionUseC
 import com.mauriciotaguchi.smartbudget.application.usecase.GetFinancialSummaryUseCase;
 import com.mauriciotaguchi.smartbudget.application.usecase.ListTransactionsUseCase;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -25,6 +27,22 @@ class FinancialToolsTest {
 
     private FinancialTools forMessage(String message) {
         return factory.forOwner(owner, new AiCommandPolicy().confirmation(message));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "Confirmar despesa de\u00a089,90 em 2 parcelas",
+            "Confirmar despesa de 2 mil reais",
+            "Confirmar despesa de 2 centavos",
+            "Confirmar despesa de 2 caso seja aprovada",
+            "Confirmar despesa de 2 mas desisti"
+    })
+    void ambiguousTextCannotAuthorizeAToolEvenIfTheModelConfirms(String message) {
+        FinancialTools tools = forMessage(message);
+        assertThatThrownBy(() -> tools.registerTransaction(
+                "EXPENSE", new BigDecimal("2.00"), "Café", "ALIMENTACAO", true
+        )).hasMessageContaining("confirmação explícita");
+        verifyNoInteractions(create, delete);
     }
 
     @Test

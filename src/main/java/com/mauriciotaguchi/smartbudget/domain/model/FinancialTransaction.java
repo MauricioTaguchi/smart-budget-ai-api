@@ -3,10 +3,15 @@ package com.mauriciotaguchi.smartbudget.domain.model;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
 public final class FinancialTransaction {
+
+    private static final BigDecimal ONE_CENT = new BigDecimal("0.01");
+    // HALF_UP rounds this first overflowing half-cent beyond NUMERIC(19, 2).
+    private static final BigDecimal OVERFLOW = BigDecimal.TEN.pow(17).subtract(new BigDecimal("0.005"));
 
     private final UUID id;
     private final TransactionType type;
@@ -28,8 +33,11 @@ public final class FinancialTransaction {
         this.id = Objects.requireNonNull(id, "O identificador é obrigatório.");
         this.type = Objects.requireNonNull(type, "O tipo é obrigatório.");
 
-        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("O valor deve ser maior que zero.");
+        if (amount == null || amount.compareTo(ONE_CENT) < 0) {
+            throw new IllegalArgumentException("O valor mínimo é R$ 0,01.");
+        }
+        if (amount.compareTo(OVERFLOW) >= 0) {
+            throw new IllegalArgumentException("O valor arredondado deve ter até 17 dígitos antes dos centavos.");
         }
 
         if (description == null || description.isBlank()) {
@@ -42,7 +50,10 @@ public final class FinancialTransaction {
 
         this.amount = amount.setScale(2, RoundingMode.HALF_UP);
         this.description = description.trim();
-        this.category = category.trim().toUpperCase();
+        this.category = category.trim().toUpperCase(Locale.ROOT);
+        if (this.description.length() > 200 || this.category.length() > 80) {
+            throw new IllegalArgumentException("Use até 200 caracteres na descrição e 80 na categoria.");
+        }
         this.occurredAt = occurredAt == null ? LocalDateTime.now() : occurredAt;
         this.createdAt = createdAt == null ? LocalDateTime.now() : createdAt;
     }

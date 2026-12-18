@@ -24,7 +24,13 @@ A autenticação resolve o UUID do titular antes de interpretar o texto. Esse UU
 
 [AiCommandPolicy](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/AiCommandPolicy.java) limita a entrada a 2.000 caracteres e recusa alguns padrões conhecidos de instruções indevidas. Para autorizar uma criação, extrai o tipo e o valor da mensagem atual. [Reais](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/Reais.java) valida o valor inteiro antes de convertê-lo em `BigDecimal`. Assim, um valor malformado como `1.200,501` não vira um lançamento de R$ 1.200,50.
 
-O interpretador local chama os casos de uso diretamente. Na integração externa, [FinancialTools](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/FinancialTools.java) confere a operação proposta com os dados autorizados pelo usuário. Uma ferramenta que receba `confirmed=true` ainda precisa apresentar o mesmo tipo e valor, ou o UUID exato para exclusão. A autorização é consumida na primeira tentativa permitida e vale apenas naquela requisição.
+Para gravar, a instrução inteira precisa corresponder ao formato de confirmação. A política normaliza os espaços horizontais, inclusive U+00A0 e U+202F, e captura o número junto do tipo. Em `Confirmar despesa de 89,90 em 2 parcelas`, o segundo número impede a confirmação. Expressões como `90 centavos`, `3 mil reais`, `caso o boleto seja pago` e `mas desisti` também impedem a gravação.
+
+O formato básico é `CONFIRMAR despesa de R$ 89,90` ou `CONFIRMO receita de 1200`. O valor aceita `real` ou `reais` depois do número. A política admite complementos conhecidos como `com café`, `com mercado` e `com reembolso de gastos`. Para uma categoria personalizada, termine com `na categoria` e um identificador que começa por letra e pode conter letras, dígitos, hífens e sublinhados. Para descrições livres, use os campos separados em `POST /api/transactions`.
+
+O interpretador local usa diretamente o valor capturado pela política. A busca por números em texto livre só serve para validar prévias. Na integração externa, [FinancialTools](../src/main/java/com/mauriciotaguchi/smartbudget/infrastructure/ai/FinancialTools.java) confere a operação proposta com os dados autorizados pelo usuário. Uma ferramenta que receba `confirmed=true` ainda precisa apresentar o mesmo tipo e valor, ou o UUID exato para exclusão. A autorização é consumida na primeira tentativa permitida e vale apenas naquela requisição.
+
+O domínio confere os limites de `NUMERIC(19, 2)` antes da persistência. O primeiro valor que arredondaria para 18 dígitos inteiros é `99999999999999999.995`. A descrição admite até 200 caracteres e a categoria até 80 depois da normalização. Uma violação devolve HTTP 400 sem enviar o conteúdo ao banco de transações. A auditoria de falhas do assistente guarda um motivo genérico para evitar a cópia de mensagens de exceção.
 
 ## Limites do controle
 

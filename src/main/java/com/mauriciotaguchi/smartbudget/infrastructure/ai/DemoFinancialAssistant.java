@@ -30,7 +30,7 @@ public class DemoFinancialAssistant implements FinancialAssistant {
     );
 
     private static final Pattern CATEGORY_PATTERN = Pattern.compile(
-            "categoria\\s+([\\p{L}\\d_-]+)",
+            "categoria\\h+([\\p{L}\\p{M}\\d_-]+)",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
@@ -92,19 +92,21 @@ public class DemoFinancialAssistant implements FinancialAssistant {
         TransactionType type = confirmation.type() != null ? confirmation.type() : detectPreviewType(message);
 
         if (type != null) {
-            BigDecimal amount = Reais.extract(originalMessage);
-            String category = extractCategory(originalMessage);
-            String description = extractDescription(originalMessage, type);
-
-            if (!confirmation.allowsRegistration(type, amount)) {
+            if (confirmation.type() == null) {
+                // Validate numeric syntax even in previews. Don't quote an amount from ambiguous prose.
+                BigDecimal amount = Reais.previewAmount(originalMessage);
                 String label = type == TransactionType.INCOME ? "receita" : "despesa";
-                return "Confirme antes de salvar: %s de R$ %s na categoria %s. "
-                        .formatted(label, amount.toPlainString(), category)
-                        + "Para salvar, comece o comando com CONFIRMAR e repita o tipo e o valor.";
+                String preview = commandPolicy.isRegistrationPreview(originalMessage)
+                        ? "%s de R$ %s na categoria %s".formatted(label, amount.toPlainString(),
+                                extractCategory(originalMessage))
+                        : label;
+                return "Confirme antes de salvar: %s. Nenhum lançamento foi feito. ".formatted(preview)
+                        + "Envie CONFIRMAR, o tipo e um único valor numérico em reais.";
             }
 
             TransactionView saved = createTransaction.execute(ownerId,
-                    new CreateTransactionCommand(type, amount, description, category)
+                    new CreateTransactionCommand(type, confirmation.amount(),
+                            extractDescription(originalMessage, type), extractCategory(originalMessage))
             );
 
             String typeLabel = type == TransactionType.INCOME ? "Receita" : "Despesa";

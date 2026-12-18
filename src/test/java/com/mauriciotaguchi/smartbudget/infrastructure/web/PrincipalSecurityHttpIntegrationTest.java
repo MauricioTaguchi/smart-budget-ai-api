@@ -207,7 +207,7 @@ class PrincipalSecurityHttpIntegrationTest {
         Principal administrator = newPrincipal("ADMIN");
         String aliceMarker = "privatealice" + UUID.randomUUID();
         String bobMarker = "privatebob" + UUID.randomUUID();
-        String aliceCommand = "CONFIRMAR despesa de 27,49 na categoria TESTE " + aliceMarker;
+        String aliceCommand = "CONFIRMAR despesa de 27,49 na categoria " + aliceMarker;
 
         assertStatus(request("POST", "/api/assistant/text", alice.token(),
                 "{\"message\":\"" + aliceCommand + "\"}"), 200);

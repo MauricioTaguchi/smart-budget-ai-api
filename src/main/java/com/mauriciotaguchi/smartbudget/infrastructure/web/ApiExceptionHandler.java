@@ -77,7 +77,8 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleUnexpected(
             Exception exception
     ) {
-        LOGGER.error("Erro inesperado ao processar requisição", exception);
+        // Provider and database exception messages can contain transaction content.
+        LOGGER.error("Erro inesperado ao processar requisição ({})", exception.getClass().getSimpleName());
         return response(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "Ocorreu um erro inesperado. Use o X-Request-ID para suporte."

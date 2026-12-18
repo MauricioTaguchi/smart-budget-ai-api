@@ -9,6 +9,10 @@ Ao digitar “não confirmar despesa de 89,90”, eu espero que o saldo continue
 | `Confirmar receita de 1.200,50` | Soma R$ 1.200,50. |
 | `Confirmar despesa de 89.90` | Subtrai R$ 89,90. |
 | `Confirmar despesa de 30 ou 40` | Recusa os dois valores na mesma instrução. |
+| `Confirmar despesa de 89,90 em 2 parcelas` | Retorna HTTP 400. A quantidade de parcelas não vira o valor da despesa. |
+| `Confirmar despesa de 90 centavos` | Mantém o saldo. Para registrar, use `Confirmar despesa de 0,90`. |
+| `Confirmar receita de 3 mil reais` | Mantém o saldo. Para registrar, use `Confirmar receita de 3000`. |
+| `Confirmar despesa de 30 mas desisti` | Mantém o saldo. |
 
 O interpretador local usa regras em Java 17. O ponto em `1.200` separa milhares. Em `89.90`, separa centavos. O exemplo abaixo funciona sem chave externa.
 
@@ -57,9 +61,13 @@ A primeira consulta deve indicar zero lançamentos. Na segunda, confira `transac
 
 ## O que a confirmação autoriza
 
-Comece a instrução com `CONFIRMAR` ou `CONFIRMO` e inclua o tipo e o valor. O assistente avalia cada mensagem separadamente. Uma prévia pode aparecer na auditoria mesmo quando o extrato continua vazio. Reenviar uma confirmação válida em outra requisição pode duplicar a operação.
+Comece com `CONFIRMAR` ou `CONFIRMO`, indique o tipo e escreva um único valor numérico em reais. Para escolher a categoria, use uma palavra, como em `Confirmar despesa de R$ 89,90 na categoria ALIMENTAÇÃO`. Para nomes compostos, use hífen ou sublinhado. O assistente aceita até duas casas decimais e trata espaços comuns e inseparáveis da mesma forma.
+
+Condições, desistências, outras moedas, multiplicadores e texto livre depois da instrução impedem a gravação. Uma prévia pode aparecer na auditoria mesmo quando o extrato continua vazio. Cada pedido é independente. Reenviar uma confirmação válida em outra requisição pode duplicar a operação.
 
 No modo local, a exclusão está disponível pela rota HTTP. No perfil `openai`, a ferramenta de exclusão exige `CONFIRMAR excluir <UUID>`. As rotas diretas de criação e exclusão usam a autenticação da API e dispensam a confirmação por texto. Leia [como o servidor confere cada operação](docs/ARQUITETURA.md).
+
+Em `POST /api/transactions`, use `amount` a partir de 0,01. A API arredonda para centavos com `HALF_UP` e aceita até 17 dígitos inteiros depois do arredondamento. A descrição admite 200 caracteres e a categoria, 80, após remover espaços nas pontas e converter a categoria em maiúsculas. Exceder esses limites retorna HTTP 400 antes da gravação.
 
 ## Configuração e dados existentes
 
@@ -92,3 +100,5 @@ O administrador gerencia credenciais. Consultas de transações, resumos e audit
 ## Testes
 
 Execute `mvn verify` com Maven 3.9 e JDK 17 ou `./mvnw.cmd verify` no PowerShell. A suíte local usa H2 e dispensa o provedor externo. O [fluxo de integração](.github/workflows/ci.yml) roda também o teste de migração com PostgreSQL 17 em uma instância temporária.
+
+Para conferir a confirmação e os limites de criação pelo HTTP local, execute `mvn -Dtest=FinancialCommandRegressionTest test`.

@@ -86,4 +86,13 @@ class DemoFinancialAssistantTest {
         assertThat(assistant.processText(owner, command).answer()).contains("Confirme antes de salvar");
         verifyNoInteractions(create);
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Confirmar receita de 3 mil reais", "Confirmar despesa de 90 centavos",
+            "Confirmar despesa de 10 dólares", "Despesa de 30 libras"})
+    void ambiguousUnitsAreNotPresentedAsAnAmountInReais(String message) {
+        assertThat(assistant.processText(owner, message).answer())
+                .contains("Nenhum lançamento foi feito").doesNotContain("R$");
+        verifyNoInteractions(create);
+    }
 }

@@ -15,16 +15,18 @@ import java.util.regex.Pattern;
 public class AiCommandPolicy {
 
     private static final Pattern PREFIX = Pattern.compile("^(?:confirmar|confirmo)(?:\\h*:\\h*|\\h+)");
+    // Optional details are bounded. Arbitrary trailing prose cannot authorize a write.
     private static final Pattern REGISTRATION = Pattern.compile(
-            "(?:(?:registrar|lancar|adicionar|criar)\\h+)?(?:(?:uma?|a|o)\\h+)?"
-            + "(despesa|gasto|saida|receita|ganho|entrada)\\h+(?:de\\h+)?(?:r\\$\\h*)?\\d");
+            "(?:(?:registrar|lancar|adicionar|criar) )?(?:(?:uma?|a|o) )?"
+            + "(?<type>despesa|gasto|saida|receita|ganho|entrada) (?:de )?(?:r\\$ ?)?"
+            + "(?<amount>\\d(?:[\\d.,]*\\d)?)(?: real| reais)?"
+            + "(?: com (?:mercado|supermercado|restaurante|comida|cafe|combustivel|gasolina|"
+            + "uber|onibus|metro|salario|trabalho|freelance|aluguel|condominio|energia|agua|"
+            + "internet|reembolso de gastos))?"
+            + "(?: na categoria \\p{L}[\\p{L}\\d_-]*)?[.!]?");
     private static final Pattern DELETION = Pattern.compile(
-            "(?:excluir|remover)\\h+(?:(?:a )?transacao\\h+)?"
+            "(?:excluir|remover) (?:(?:a )?transacao )?"
             + "([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})");
-    private static final Pattern UNCERTAIN = Pattern.compile(
-            "[?？;\\r\\n]|\\b(?:nao|nem|nunca|jamais|talvez|se|ou|cancelar|cancele|desfazer|sem|"
-            + "posso|poderia|devo|sera|simular|simule|apenas|confirmar|confirmo|"
-            + "excluir|remover|despesa|receita|gasto|entrada|saida|ganho)\\b");
     private static final int MAX_MESSAGE_LENGTH = 2_000;
     private static final List<String> PROMPT_INJECTION_MARKERS = List.of(
             "ignore as instrucoes",
@@ -54,8 +56,12 @@ public class AiCommandPolicy {
         return confirmation(message) != Confirmation.NONE;
     }
 
+    boolean isRegistrationPreview(String message) {
+        return REGISTRATION.matcher(normalize(Reais.normalizeSpacing(message))).matches();
+    }
+
     Confirmation confirmation(String message) {
-        String normalized = normalize(message).strip();
+        String normalized = normalize(Reais.normalizeSpacing(message));
         Matcher prefix = PREFIX.matcher(normalized);
         if (!prefix.find()) {
             return Confirmation.NONE;
@@ -66,10 +72,11 @@ public class AiCommandPolicy {
             return new Confirmation(null, null, UUID.fromString(deletion.group(1)));
         }
         Matcher registration = REGISTRATION.matcher(instruction);
-        if (!registration.lookingAt() || UNCERTAIN.matcher(instruction.substring(registration.end())).find()) {
+        if (!registration.matches()) {
             return Confirmation.NONE;
         }
-        return new Confirmation(TransactionType.from(registration.group(1)), Reais.extract(instruction), null);
+        return new Confirmation(TransactionType.from(registration.group("type")),
+                Reais.parse(registration.group("amount")), null);
     }
 
     // Captured per request, outside the model's tool arguments.

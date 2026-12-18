@@ -5,7 +5,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class Reais {
-    // Match the whole token first. A malformed amount must never become a shorter, valid one.
+    // Only previews search free text. A confirmation supplies an exact amount token.
     private static final Pattern CANDIDATE = Pattern.compile(
             "(?i)(?<!\\S)(?:R\\$\\h*)?([^\\s\\p{L}\\d]*\\d\\S*)");
     private static final Pattern GROUPED = Pattern.compile("[1-9]\\d{0,2}(?:\\.\\d{3})+(?:,\\d{1,2})?");
@@ -13,8 +13,12 @@ final class Reais {
 
     private Reais() {}
 
-    static BigDecimal extract(String text) {
-        String command = text.stripTrailing();
+    static String normalizeSpacing(String text) {
+        return text.replaceAll("\\h+", " ").strip();
+    }
+
+    static BigDecimal previewAmount(String text) {
+        String command = normalizeSpacing(text);
         Matcher match = CANDIDATE.matcher(command);
         if (!match.find()) {
             throw new IllegalArgumentException("Não encontrei um valor no comando.");
@@ -26,6 +30,10 @@ final class Reais {
         if (match.find()) {
             throw new IllegalArgumentException("Informe apenas um valor por lançamento.");
         }
+        return parse(token);
+    }
+
+    static BigDecimal parse(String token) {
         if (GROUPED.matcher(token).matches()) {
             token = token.replace(".", "");
         } else if (!UNGROUPED.matcher(token).matches()) {

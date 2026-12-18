@@ -52,7 +52,8 @@ public class AiAuditService {
                 safe(input),
                 null,
                 "ERROR",
-                safe(exception.getMessage()),
+                exception instanceof IllegalArgumentException
+                        ? "Dados inválidos." : "Falha ao processar a solicitação.",
                 LocalDateTime.now()
         ));
     }
